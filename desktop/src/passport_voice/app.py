@@ -114,6 +114,7 @@ class PassportVoiceApp:
         self._ble_transport = BleakPassportTransport(
             callbacks=callbacks,
             get_preferred_device=lambda: self.config_store.get().preferred_device_id,
+            get_preferred_device_name=lambda: self.config_store.get().preferred_device_name,
             should_auto_reconnect=lambda: (
                 not self._simulator_mode and self.config_store.get().auto_reconnect
             ),
