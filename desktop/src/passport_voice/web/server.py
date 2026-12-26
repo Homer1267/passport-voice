@@ -258,6 +258,10 @@ def _make_handler(app: PassportVoiceApp) -> type[BaseHTTPRequestHandler]:
                     deleted = app.history_store.clear()
                     self._send_json({"ok": True, "deleted": deleted})
                     return
+                if path == "/api/capsule/preview":
+                    app.preview_capsule()
+                    self._send_json({"ok": True})
+                    return
                 m = re.fullmatch(r"/api/history/(\d+)/inject", path)
                 if m:
                     ok = app.inject_history_record(int(m.group(1)))

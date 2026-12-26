@@ -182,14 +182,19 @@ class PassportVoiceApp:
             self._asr_loading = True
         self._emit_state()
         try:
-            self.log(f"正在后台预加载轻量 CPU 识别模型 ({cfg.asr_engine})…")
+            self.log(f"正在后台预加载轻量 CPU 流式预览模型 ({cfg.asr_engine})…")
             self.asr_manager.warmup(cfg)
-            self.log(f"本地语音识别模型已就绪 ({cfg.asr_engine})")
+            self.log(f"本地实时预览模型已就绪 ({cfg.asr_engine})")
         except Exception as exc:
             self.log(f"模型预加载跳过：{exc}", level="warn")
         try:
+            if self.asr_manager.warmup_refine(cfg):
+                self.log("高精度终稿引擎 SenseVoiceSmall 已就绪（结束后全局重识别）")
+        except Exception as exc:
+            self.log(f"高精度终稿引擎预加载跳过：{exc}", level="warn")
+        try:
             if self.punctuator.warmup():
-                self.log("轻量 CPU 标点恢复模型已就绪")
+                self.log("辅助 CPU 标点恢复模型已就绪")
         except Exception as exc:
             self.log(f"标点模型预加载跳过：{exc}", level="warn")
         finally:
@@ -436,7 +441,24 @@ class PassportVoiceApp:
     ) -> HistoryRecord | None:
         cfg = self.config_store.get()
         try:
-            if precomputed_asr is not None:
+            if (
+                cfg.asr_engine == "sherpa-streaming"
+                and cfg.enable_offline_refine
+                and len(pcm_bytes) >= 6400
+            ):
+                # 两阶段识别：说话期间流式仅作实时预览，说完后由 SenseVoiceSmall 全局高精度重识别
+                try:
+                    refined = self.asr_manager.refine_transcribe(pcm_bytes, cfg)
+                except Exception as refine_exc:
+                    self.log(f"高精度终稿回退至流式结果：{refine_exc}", level="warn")
+                    refined = None
+                if refined is not None and refined.text.strip():
+                    asr_res = refined
+                elif precomputed_asr is not None:
+                    asr_res = precomputed_asr
+                else:
+                    asr_res = self.asr_manager.transcribe(pcm_bytes, cfg)
+            elif precomputed_asr is not None:
                 asr_res = precomputed_asr
             else:
                 asr_res = self.asr_manager.transcribe(pcm_bytes, cfg)
@@ -455,7 +477,8 @@ class PassportVoiceApp:
         raw_asr_text = asr_res.text.strip()
         punct_ms = 0
         punctuated_text = raw_asr_text
-        if asr_res.engine == "sherpa-streaming" or not has_sentence_punctuation(raw_asr_text):
+        # SenseVoiceSmall 原生带标点与 ITN；仅当结果缺少句中/句末标点时调用辅助 CT-Transformer 补标点
+        if not has_sentence_punctuation(raw_asr_text):
             punct_input = strip_vocal_hesitations(raw_asr_text) if cfg.enable_rule_clean else raw_asr_text
             punctuated_text, punct_ms = self.punctuator.add_punctuation(punct_input)
 
@@ -661,6 +684,7 @@ class PassportVoiceApp:
             or old_cfg.whisper_model != new_cfg.whisper_model
             or old_cfg.whisper_device != new_cfg.whisper_device
             or old_cfg.sherpa_model_dir != new_cfg.sherpa_model_dir
+            or old_cfg.enable_offline_refine != new_cfg.enable_offline_refine
         ):
             self.asr_manager.unload()
             self.log(f"已更新本地识别引擎配置：{new_cfg.asr_engine}，正在后台预加载…")
@@ -711,6 +735,17 @@ class PassportVoiceApp:
         model = str(params.get("llm_model") or cfg.llm_model)
         api_key = str(params.get("llm_api_key") or cfg.llm_api_key)
         return test_llm_connection(base_url=base_url, model=model, api_key=api_key)
+
+    def preview_capsule(self) -> None:
+        with self._lock:
+            scene = self._active_scene
+        self.events.publish(
+            "capsule_preview",
+            {
+                "scene": scene,
+                "sceneLabel": SCENE_LABELS.get(scene, "私人聊天"),
+            },
+        )
 
     def inject_history_record(self, record_id: int) -> bool:
         rec = self.history_store.get(record_id)

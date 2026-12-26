@@ -59,6 +59,14 @@ class _FakeASRManager:
     def warmup(self, cfg: object) -> None:
         del cfg
 
+    def warmup_refine(self, cfg: object) -> bool:
+        del cfg
+        return True
+
+    def refine_transcribe(self, pcm_bytes: bytes, cfg: object) -> TranscriptionResult | None:
+        del pcm_bytes, cfg
+        return None
+
     def create_streaming_session(self, cfg: object) -> _FakeStreamingSession:
         del cfg
         return _FakeStreamingSession()

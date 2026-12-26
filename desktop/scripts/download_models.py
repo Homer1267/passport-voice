@@ -43,8 +43,12 @@ PUNCT_DEFAULT_URLS = (
     "https://ghfast.top/https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/" + PUNCT_ARCHIVE_NAME,
 )
 
-SENSEVOICE_ARCHIVE_NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2"
+SENSEVOICE_DIR_NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+SENSEVOICE_ARCHIVE_NAME = SENSEVOICE_DIR_NAME + ".tar.bz2"
+SENSEVOICE_MODELSCOPE_BASE = "https://modelscope.cn/models/poloniumrock/SenseVoiceSmallOnnx/resolve/master"
+SENSEVOICE_MODELSCOPE_FILES = ("tokens.txt", "model.int8.onnx")
 SENSEVOICE_DEFAULT_URLS = (
+    "https://gh-proxy.org/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + SENSEVOICE_ARCHIVE_NAME,
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + SENSEVOICE_ARCHIVE_NAME,
     "https://ghfast.top/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + SENSEVOICE_ARCHIVE_NAME,
 )
@@ -59,6 +63,25 @@ def _download_punctuation_from_modelscope(target_root: Path) -> bool:
     try:
         for fname in PUNCT_MODELSCOPE_FILES:
             url = f"{PUNCT_MODELSCOPE_BASE}/{fname}"
+            dst = extracted_dir / fname
+            print(f"正在从 ModelScope 下载：{url}\n  -> {dst}")
+            urllib.request.urlretrieve(url, dst)
+        print(f"完成！模型目录：{extracted_dir}")
+        return True
+    except Exception as exc:
+        print(f"ModelScope 下载失败，回退到 GitHub 源：{exc}")
+        return False
+
+
+def _download_sensevoice_from_modelscope(target_root: Path) -> bool:
+    extracted_dir = target_root / SENSEVOICE_DIR_NAME
+    if (extracted_dir / "model.int8.onnx").is_file() and (extracted_dir / "tokens.txt").is_file():
+        print(f"已存在模型目录：{extracted_dir}")
+        return True
+    extracted_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        for fname in SENSEVOICE_MODELSCOPE_FILES:
+            url = f"{SENSEVOICE_MODELSCOPE_BASE}/{fname}"
             dst = extracted_dir / fname
             print(f"正在从 ModelScope 下载：{url}\n  -> {dst}")
             urllib.request.urlretrieve(url, dst)
@@ -148,15 +171,22 @@ def main() -> None:
                 PUNCT_DEFAULT_URLS,
                 ("model.int8.onnx",),
             )
-    elif args.engine == "sensevoice":
-        urls = (args.url,) if args.url else SENSEVOICE_DEFAULT_URLS
-        _download_and_extract(
-            get_models_dir(),
-            SENSEVOICE_ARCHIVE_NAME,
-            urls,
-            ("tokens.txt", "model.int8.onnx"),
-        )
-    elif args.engine == "whisper":
+    if args.engine in ("sensevoice", "bundle"):
+        if args.url and args.engine == "sensevoice":
+            _download_and_extract(
+                get_models_dir(),
+                SENSEVOICE_ARCHIVE_NAME,
+                (args.url,),
+                ("tokens.txt", "model.int8.onnx"),
+            )
+        elif not _download_sensevoice_from_modelscope(get_models_dir()):
+            _download_and_extract(
+                get_models_dir(),
+                SENSEVOICE_ARCHIVE_NAME,
+                SENSEVOICE_DEFAULT_URLS,
+                ("tokens.txt", "model.int8.onnx"),
+            )
+    if args.engine == "whisper":
         download_whisper(args.model, args.mirror or None)
 
 

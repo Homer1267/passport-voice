@@ -14,6 +14,7 @@ interface Props {
   onClearHistory: () => Promise<void>;
   onToggleSimulator: (enabled: boolean) => Promise<void>;
   onSimulatorPtt: () => Promise<void>;
+  onPreviewCapsule: () => Promise<void>;
 }
 
 const Toggle: React.FC<{ on: boolean; onClick: () => void }> = ({ on, onClick }) => (
@@ -31,11 +32,14 @@ export const SettingsDrawer: React.FC<Props> = ({
   onClearHistory,
   onToggleSimulator,
   onSimulatorPtt,
+  onPreviewCapsule,
 }) => {
   const cfg = state.config;
   const [autoReconnect, setAutoReconnect] = useState(cfg.auto_reconnect);
   const [autoPaste, setAutoPaste] = useState(cfg.auto_paste);
   const [restoreClip, setRestoreClip] = useState(cfg.restore_clipboard);
+  const [offlineRefine, setOfflineRefine] = useState(cfg.enable_offline_refine !== false);
+  const [capsuleAlwaysVisible, setCapsuleAlwaysVisible] = useState(Boolean(cfg.capsule_always_visible));
   const [ruleClean, setRuleClean] = useState(cfg.enable_rule_clean);
   const [llmPolish, setLlmPolish] = useState(cfg.enable_llm_polish);
   const [llmUrl, setLlmUrl] = useState(cfg.llm_base_url);
@@ -54,6 +58,8 @@ export const SettingsDrawer: React.FC<Props> = ({
     setAutoReconnect(cfg.auto_reconnect);
     setAutoPaste(cfg.auto_paste);
     setRestoreClip(cfg.restore_clipboard);
+    setOfflineRefine(cfg.enable_offline_refine !== false);
+    setCapsuleAlwaysVisible(Boolean(cfg.capsule_always_visible));
     setRuleClean(cfg.enable_rule_clean);
     setLlmPolish(cfg.enable_llm_polish);
     setLlmUrl(cfg.llm_base_url);
@@ -89,6 +95,8 @@ export const SettingsDrawer: React.FC<Props> = ({
       auto_reconnect: autoReconnect,
       auto_paste: autoPaste,
       restore_clipboard: restoreClip,
+      enable_offline_refine: offlineRefine,
+      capsule_always_visible: capsuleAlwaysVisible,
       enable_rule_clean: ruleClean,
       enable_llm_polish: llmPolish,
       llm_base_url: llmUrl.trim(),
@@ -100,6 +108,7 @@ export const SettingsDrawer: React.FC<Props> = ({
   };
 
   const stEngine = state.asr?.engines?.['sherpa-streaming'];
+  const svEngine = state.asr?.engines?.['sherpa-onnx'];
   const punct = state.asr?.punctuation;
 
   return (
@@ -122,8 +131,8 @@ export const SettingsDrawer: React.FC<Props> = ({
                 <div className="engine-status-card">
                   <div className="engine-status-row">
                     <div>
-                      <div className="engine-status-name">实时流式识别</div>
-                      <div className="engine-status-sub">Zipformer 中文 int8 · 纯 CPU 边说边出字</div>
+                      <div className="engine-status-name">实时预览引擎</div>
+                      <div className="engine-status-sub">Zipformer 流式 int8 · 边说边出字预览</div>
                     </div>
                     <span className={`engine-badge ${stEngine?.loaded ? 'ok' : stEngine?.modelDirFound ? 'loading' : 'miss'}`}>
                       {stEngine?.loaded ? '已就绪' : stEngine?.modelDirFound ? '加载中' : '未下载'}
@@ -132,13 +141,36 @@ export const SettingsDrawer: React.FC<Props> = ({
                   <div className="engine-status-divider" />
                   <div className="engine-status-row">
                     <div>
-                      <div className="engine-status-name">自动标点恢复</div>
-                      <div className="engine-status-sub">CT-Transformer int8 · 约 62 MB 纯 CPU</div>
+                      <div className="engine-status-name">高精度终稿引擎</div>
+                      <div className="engine-status-sub">SenseVoiceSmall int8 · 说完后全局识别与标点</div>
+                    </div>
+                    <span className={`engine-badge ${svEngine?.loaded ? 'ok' : svEngine?.modelDirFound ? 'loading' : 'miss'}`}>
+                      {svEngine?.loaded ? '已就绪' : svEngine?.modelDirFound ? '加载中' : '未下载'}
+                    </span>
+                  </div>
+                  <div className="engine-status-divider" />
+                  <div className="engine-status-row">
+                    <div>
+                      <div className="engine-status-name">辅助标点模型</div>
+                      <div className="engine-status-sub">CT-Transformer int8 · 无标点回退补齐</div>
                     </div>
                     <span className={`engine-badge ${punct?.loaded ? 'ok' : punct?.modelDirFound ? 'loading' : 'miss'}`}>
                       {punct?.loaded ? '已就绪' : punct?.modelDirFound ? '加载中' : '未下载'}
                     </span>
                   </div>
+                </div>
+                <div className="switch-row">
+                  <span>说完后启用高精度终稿识别</span>
+                  <Toggle on={offlineRefine} onClick={() => setOfflineRefine((v) => !v)} />
+                </div>
+                <div className="switch-row">
+                  <span>常驻桌面悬浮胶囊</span>
+                  <Toggle on={capsuleAlwaysVisible} onClick={() => setCapsuleAlwaysVisible((v) => !v)} />
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button className="btn btn-soft btn-sm" type="button" onClick={() => void onPreviewCapsule()}>
+                    显示并调整胶囊位置
+                  </button>
                 </div>
                 <div className="switch-row">
                   <span>自动重连已记住设备</span>

@@ -1488,7 +1488,8 @@ button:disabled {
 }
 
 .ef-grid.is-dragging .ef-handle {
-  transform: scale(1.06);
+  transition: none;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
 }
 
 .ef-cell-dots {

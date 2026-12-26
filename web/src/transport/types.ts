@@ -73,6 +73,7 @@ export interface AppConfigView {
   asr_engine: string;
   streaming_model_dir: string;
   punctuation_model_dir?: string;
+  enable_offline_refine?: boolean;
   whisper_model: string;
   whisper_device: string;
   whisper_language: string;
@@ -90,6 +91,8 @@ export interface AppConfigView {
   hotwords: HotwordItem[];
   auto_paste: boolean;
   restore_clipboard: boolean;
+  capsule_always_visible?: boolean;
+  capsule_pos?: [number, number] | null;
 }
 
 export interface LogEntry {
@@ -124,6 +127,8 @@ export interface AppStateSnapshot {
     cudaDevices?: number;
     cudaUsable?: boolean;
     modelsDir?: string;
+    refineReady?: boolean;
+    refineLoaded?: boolean;
     punctuation?: {
       installed: boolean;
       modelDirFound: boolean;
@@ -159,6 +164,7 @@ export const DEFAULT_CONFIG: AppConfigView = {
   auto_reconnect: true,
   asr_engine: 'sherpa-streaming',
   streaming_model_dir: '',
+  enable_offline_refine: true,
   whisper_model: 'small',
   whisper_device: 'auto',
   whisper_language: 'zh',
@@ -179,4 +185,6 @@ export const DEFAULT_CONFIG: AppConfigView = {
   ],
   auto_paste: true,
   restore_clipboard: true,
+  capsule_always_visible: false,
+  capsule_pos: null,
 };

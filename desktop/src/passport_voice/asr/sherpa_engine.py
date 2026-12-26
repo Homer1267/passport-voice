@@ -1,8 +1,10 @@
-"""sherpa-onnx 本地 SenseVoiceSmall 识别引擎（中英混说极速、低资源占用）。"""
+"""sherpa-onnx 本地 SenseVoiceSmall 识别引擎（中英混说高精度、原生标点与 ITN）。"""
 
 from __future__ import annotations
 
+import array
 import importlib.util
+import math
 import threading
 import time
 from pathlib import Path
@@ -17,10 +19,70 @@ from .base import (
 )
 
 DEFAULT_SENSEVOICE_DIRNAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+_SAMPLE_RATE = 16000
+_BYTES_PER_SAMPLE = 2
 
 
 def is_sherpa_installed() -> bool:
     return importlib.util.find_spec("sherpa_onnx") is not None
+
+
+def _split_pcm_for_sensevoice(
+    pcm_bytes: bytes,
+    *,
+    max_sec: float = 22.0,
+    min_sec: float = 14.0,
+) -> list[bytes]:
+    """按静音低能量窗口切分长音频，避免超过 SenseVoice 30s 上下文上限或截断词语。"""
+    if not pcm_bytes:
+        return []
+    total_bytes = len(pcm_bytes) - (len(pcm_bytes) % _BYTES_PER_SAMPLE)
+    if total_bytes <= 0:
+        return []
+    pcm = pcm_bytes[:total_bytes]
+    # <= 24s 直接整段送入，最大化上下文准确率
+    if total_bytes <= int(24.0 * _SAMPLE_RATE * _BYTES_PER_SAMPLE):
+        return [pcm]
+
+    window_bytes = int(0.2 * _SAMPLE_RATE * _BYTES_PER_SAMPLE)  # 200ms 能量窗
+    min_bytes = int(min_sec * _SAMPLE_RATE * _BYTES_PER_SAMPLE)
+    max_bytes = int(max_sec * _SAMPLE_RATE * _BYTES_PER_SAMPLE)
+    if min_bytes >= max_bytes:
+        min_bytes = max(window_bytes, max_bytes // 2)
+
+    chunks: list[bytes] = []
+    cursor = 0
+    while cursor < total_bytes:
+        remaining = total_bytes - cursor
+        if remaining <= max_bytes or remaining <= int(24.0 * _SAMPLE_RATE * _BYTES_PER_SAMPLE):
+            chunks.append(pcm[cursor:total_bytes])
+            break
+
+        search_start = cursor + min_bytes
+        search_end = min(total_bytes, cursor + max_bytes)
+        best_cut = search_end
+        best_rms = float("inf")
+
+        for win_pos in range(search_start, max(search_start + 1, search_end - window_bytes + 1), window_bytes):
+            win = pcm[win_pos : win_pos + window_bytes]
+            if len(win) < _BYTES_PER_SAMPLE:
+                continue
+            samples = array.array("h")
+            samples.frombytes(win)
+            if not samples:
+                continue
+            # 能量越低越接近说话停顿
+            mean_sq = sum(s * s for s in samples) / len(samples)
+            rms = math.sqrt(mean_sq)
+            if rms < best_rms:
+                best_rms = rms
+                best_cut = win_pos + (window_bytes // 2)
+                best_cut -= best_cut % _BYTES_PER_SAMPLE
+
+        chunks.append(pcm[cursor:best_cut])
+        cursor = best_cut
+
+    return [c for c in chunks if c]
 
 
 def resolve_sensevoice_model_dir(configured_dir: str = "") -> Path | None:
@@ -46,7 +108,7 @@ def resolve_sensevoice_model_dir(configured_dir: str = "") -> Path | None:
 
 
 class SherpaSenseVoiceEngine(ASREngine):
-    """基于 sherpa-onnx 的 SenseVoiceSmall 本地极速引擎。"""
+    """基于 sherpa-onnx 的 SenseVoiceSmall 本地高精度 CPU 引擎。"""
 
     engine_name = "sherpa-onnx"
 
@@ -64,6 +126,15 @@ class SherpaSenseVoiceEngine(ASREngine):
     def unload(self) -> None:
         with self._lock:
             self._recognizer = None
+
+    def warmup(self) -> None:
+        """预加载 SenseVoiceSmall 并执行 0.2s 静音预热解码。"""
+        recognizer = self._ensure_loaded()
+        samples = pcm16_bytes_to_float32_samples(b"\x00" * int(0.2 * _SAMPLE_RATE * _BYTES_PER_SAMPLE))
+        with self._lock:
+            stream = recognizer.create_stream()
+            stream.accept_waveform(_SAMPLE_RATE, samples)
+            recognizer.decode_stream(stream)
 
     def _ensure_loaded(self) -> Any:
         if not is_sherpa_installed():
@@ -95,6 +166,7 @@ class SherpaSenseVoiceEngine(ASREngine):
                 num_threads=self.num_threads,
                 use_itn=True,
                 language="auto",
+                provider="cpu",
                 debug=False,
             )
             return self._recognizer
@@ -106,7 +178,7 @@ class SherpaSenseVoiceEngine(ASREngine):
         language: str = "auto",
         hotwords: list[dict[str, Any]] | None = None,
     ) -> TranscriptionResult:
-        del language, hotwords  # SenseVoice 自动语种识别；热词由下游表达优化规则与 LLM 保障
+        del language, hotwords  # SenseVoice 自动语种识别；热词由下游规则与可选 LLM 保障
         duration = pcm_duration_ms(pcm_bytes)
         if duration < 100:
             return TranscriptionResult(
@@ -119,19 +191,27 @@ class SherpaSenseVoiceEngine(ASREngine):
             )
 
         recognizer = self._ensure_loaded()
-        samples = pcm16_bytes_to_float32_samples(pcm_bytes)
+        chunks = _split_pcm_for_sensevoice(pcm_bytes)
         t0 = time.perf_counter()
+        parts: list[str] = []
+        detected_lang = "auto"
         with self._lock:
-            stream = recognizer.create_stream()
-            stream.accept_waveform(16000, samples)
-            recognizer.decode_stream(stream)
-            result = stream.result
-            text = str(getattr(result, "text", "") or "").strip()
-            detected_lang = str(getattr(result, "lang", "") or "auto").strip("<>| ")
+            for chunk in chunks:
+                samples = pcm16_bytes_to_float32_samples(chunk)
+                stream = recognizer.create_stream()
+                stream.accept_waveform(_SAMPLE_RATE, samples)
+                recognizer.decode_stream(stream)
+                result = stream.result
+                chunk_text = str(getattr(result, "text", "") or "").strip()
+                if chunk_text:
+                    parts.append(chunk_text)
+                lang = str(getattr(result, "lang", "") or "").strip("<>| ")
+                if lang:
+                    detected_lang = lang
         asr_ms = int((time.perf_counter() - t0) * 1000)
 
         return TranscriptionResult(
-            text=text,
+            text=" ".join(parts).strip() if len(parts) > 1 and all(p.isascii() for p in parts) else "".join(parts).strip(),
             language=detected_lang or "auto",
             duration_ms=duration,
             asr_ms=asr_ms,

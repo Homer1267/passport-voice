@@ -356,6 +356,10 @@ export const App: React.FC = () => {
           await companionRef.current.simulatorPtt();
           showToast('已发送模拟语音帧');
         }}
+        onPreviewCapsule={async () => {
+          await companionRef.current.previewCapsule();
+          showToast('已在桌面显示悬浮胶囊，按住即可拖动位置');
+        }}
       />
 
       {toast && <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.msg}</div>}

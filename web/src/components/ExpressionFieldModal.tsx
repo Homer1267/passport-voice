@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { HelpCircle, Move, RotateCcw, X } from 'lucide-react';
 import {
   DEFAULT_EXPRESSION_FIELD,
@@ -159,19 +159,34 @@ export const ExpressionFieldModal: React.FC<Props> = ({
     initialScene || config.active_scene || 'private_chat',
   );
   const [dragging, setDragging] = useState(false);
+  const [draftCell, setDraftCell] = useState<ExpressionCell | null>(null);
+  const [dragOffset, setDragOffset] = useState<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
   const [hoverCell, setHoverCell] = useState<string | null>(null);
   const [showTip, setShowTip] = useState<'polish' | 'structure' | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const dragOriginCellRef = useRef<ExpressionCell | null>(null);
+  const dragTargetRef = useRef<ExpressionCell | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setActiveScene(initialScene || config.active_scene || 'private_chat');
+      setDraftCell(null);
+      setDragging(false);
+      setDragOffset({ dx: 0, dy: 0 });
+      setHoverCell(null);
+    }
+  }, [open, initialScene]);
 
   if (!open) return null;
 
   const sceneMeta = SCENE_META_MAP[activeScene];
-  const cell: ExpressionCell = config.scenes[activeScene] || DEFAULT_EXPRESSION_FIELD.scenes[activeScene];
+  const savedCell: ExpressionCell = config.scenes[activeScene] || DEFAULT_EXPRESSION_FIELD.scenes[activeScene];
+  const cell: ExpressionCell = draftCell || savedCell;
   const defaultCell = DEFAULT_EXPRESSION_FIELD.scenes[activeScene];
   const isModified = cell.polish !== defaultCell.polish || cell.structure !== defaultCell.structure;
 
-  const updateCell = (polish: 0 | 1 | 2, structure: 0 | 1 | 2) => {
-    if (cell.polish === polish && cell.structure === structure) return;
+  const commitCell = (polish: 0 | 1 | 2, structure: 0 | 1 | 2) => {
     onChange({
       ...config,
       active_scene: activeScene,
@@ -183,17 +198,19 @@ export const ExpressionFieldModal: React.FC<Props> = ({
   };
 
   const handleReset = () => {
-    updateCell(defaultCell.polish, defaultCell.structure);
+    setDraftCell(null);
+    commitCell(defaultCell.polish, defaultCell.structure);
   };
 
   const handleSwitchTab = (id: ExpressionSceneId) => {
     setActiveScene(id);
+    setDraftCell(null);
     if (config.active_scene !== id) {
       onChange({ ...config, active_scene: id });
     }
   };
 
-  const pickCellFromPointer = (clientX: number, clientY: number): { polish: 0 | 1 | 2; structure: 0 | 1 | 2 } | null => {
+  const pickCellFromPointer = (clientX: number, clientY: number): ExpressionCell | null => {
     const el = gridRef.current;
     if (!el) return null;
     const rect = el.getBoundingClientRect();
@@ -208,18 +225,36 @@ export const ExpressionFieldModal: React.FC<Props> = ({
   const handleGridPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const hit = pickCellFromPointer(e.clientX, e.clientY);
     if (!hit) return;
+    e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragging(true);
+    dragStartRef.current = { x: e.clientX, y: e.clientY };
+    dragOriginCellRef.current = savedCell;
+    dragTargetRef.current = hit;
+    setDraftCell(hit);
+    setDragOffset({ dx: 0, dy: 0 });
     setHoverCell(`${hit.polish}-${hit.structure}`);
-    updateCell(hit.polish, hit.structure);
   };
 
   const handleGridPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragging) return;
     const hit = pickCellFromPointer(e.clientX, e.clientY);
-    if (!hit) return;
+    const el = gridRef.current;
+    if (!hit || !el) return;
+    dragTargetRef.current = hit;
     setHoverCell(`${hit.polish}-${hit.structure}`);
-    updateCell(hit.polish, hit.structure);
+    setDraftCell(hit);
+    const rect = el.getBoundingClientRect();
+    const cellW = rect.width / 3;
+    const cellH = rect.height / 3;
+    const targetCx = rect.left + (hit.polish + 0.5) * cellW;
+    const targetCy = rect.top + (2 - hit.structure + 0.5) * cellH;
+    const maxShiftX = cellW * 0.42;
+    const maxShiftY = cellH * 0.42;
+    setDragOffset({
+      dx: Math.max(-maxShiftX, Math.min(maxShiftX, e.clientX - targetCx)),
+      dy: Math.max(-maxShiftY, Math.min(maxShiftY, e.clientY - targetCy)),
+    });
   };
 
   const handleGridPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -229,24 +264,34 @@ export const ExpressionFieldModal: React.FC<Props> = ({
       } catch {
         // ignore
       }
+      const target = dragTargetRef.current;
+      const origin = dragOriginCellRef.current;
+      setDragging(false);
+      setDragOffset({ dx: 0, dy: 0 });
+      setHoverCell(null);
+      setDraftCell(null);
+      dragStartRef.current = null;
+      dragOriginCellRef.current = null;
+      dragTargetRef.current = null;
+      if (target && (!origin || target.polish !== origin.polish || target.structure !== origin.structure)) {
+        commitCell(target.polish, target.structure);
+      }
     }
-    setDragging(false);
-    setHoverCell(null);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'ArrowRight') {
       e.preventDefault();
-      updateCell(Math.min(2, cell.polish + 1) as 0 | 1 | 2, cell.structure);
+      commitCell(Math.min(2, cell.polish + 1) as 0 | 1 | 2, cell.structure);
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      updateCell(Math.max(0, cell.polish - 1) as 0 | 1 | 2, cell.structure);
+      commitCell(Math.max(0, cell.polish - 1) as 0 | 1 | 2, cell.structure);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      updateCell(cell.polish, Math.min(2, cell.structure + 1) as 0 | 1 | 2);
+      commitCell(cell.polish, Math.min(2, cell.structure + 1) as 0 | 1 | 2);
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      updateCell(cell.polish, Math.max(0, cell.structure - 1) as 0 | 1 | 2);
+      commitCell(cell.polish, Math.max(0, cell.structure - 1) as 0 | 1 | 2);
     } else if (e.key === 'Escape') {
       onClose();
     }
@@ -399,6 +444,9 @@ export const ExpressionFieldModal: React.FC<Props> = ({
                               style={{
                                 borderColor: sceneMeta.ringColor,
                                 color: sceneMeta.color,
+                                transform: dragging
+                                  ? `translate(${dragOffset.dx}px, ${dragOffset.dy}px) scale(1.06)`
+                                  : undefined,
                                 boxShadow: otherScenes.length
                                   ? otherScenes
                                       .map((os, i) => `0 0 0 ${(i + 1) * 2.5}px ${os.ringColor}`)

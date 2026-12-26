@@ -54,7 +54,7 @@ export const LiveStage: React.FC<Props> = ({
   const statusText = state.isRecording
     ? `正在聆听 · ${activeMeta.label}`
     : state.isProcessing
-      ? '正在补充标点并输入…'
+      ? '正在高精度识别与润色…'
       : state.asrLoading
         ? '正在准备轻量 CPU 模型…'
         : state.status === 'ready'

@@ -135,10 +135,11 @@ class AppConfig:
     preferred_device_name: str | None = None
     auto_reconnect: bool = True
 
-    # 本地语音识别（默认启用轻量跨端 CPU 流式 Zipformer + 轻量 int8 标点模型）
+    # 本地语音识别（默认：流式 Zipformer 实时预览 + 结束后 SenseVoiceSmall 高精度全局识别 + 辅助标点）
     asr_engine: str = "sherpa-streaming"
     streaming_model_dir: str = ""
     punctuation_model_dir: str = ""
+    enable_offline_refine: bool = True
     whisper_model: str = "small"
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
@@ -165,6 +166,8 @@ class AppConfig:
     # 系统交互
     auto_paste: bool = True
     restore_clipboard: bool = True
+    capsule_always_visible: bool = False
+    capsule_pos: list[int] | None = None
     server_port: int = 18923
     show_notifications: bool = True
 
@@ -179,6 +182,7 @@ class AppConfig:
             self.asr_engine = "sherpa-streaming"
         self.streaming_model_dir = str(self.streaming_model_dir or "").strip()
         self.punctuation_model_dir = str(self.punctuation_model_dir or "").strip()
+        self.enable_offline_refine = bool(self.enable_offline_refine)
         if self.whisper_device not in VALID_WHISPER_DEVICES:
             self.whisper_device = "cpu"
         self.whisper_model = str(self.whisper_model or "small").strip()
@@ -207,6 +211,14 @@ class AppConfig:
         self.auto_reconnect = bool(self.auto_reconnect)
         self.auto_paste = bool(self.auto_paste)
         self.restore_clipboard = bool(self.restore_clipboard)
+        self.capsule_always_visible = bool(self.capsule_always_visible)
+        if isinstance(self.capsule_pos, (list, tuple)) and len(self.capsule_pos) == 2:
+            try:
+                self.capsule_pos = [int(self.capsule_pos[0]), int(self.capsule_pos[1])]
+            except (TypeError, ValueError):
+                self.capsule_pos = None
+        else:
+            self.capsule_pos = None
         self.show_notifications = bool(self.show_notifications)
         try:
             port = int(self.server_port)

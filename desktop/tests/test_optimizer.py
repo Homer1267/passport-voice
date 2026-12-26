@@ -8,6 +8,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+from passport_voice.asr.sherpa_engine import _split_pcm_for_sensevoice
 from passport_voice.config import AppConfig
 from passport_voice.input_inject.injector import _Win32Input
 from passport_voice.input_inject.scene_detector import classify_window_scene
@@ -148,6 +149,49 @@ class OptimizerTests(unittest.TestCase):
         )
         if ctypes.sizeof(ctypes.c_void_p) == 8:
             self.assertEqual(ctypes.sizeof(_Win32Input), 40)
+
+    def test_sensevoice_chunking_and_capsule_config_validation(self) -> None:
+        import struct
+
+        # 10 秒短音频不切分
+        short_pcm = b"\x00\x00" * (16000 * 10)
+        self.assertEqual(len(_split_pcm_for_sensevoice(short_pcm)), 1)
+
+        # 45 秒长音频（在 18s 和 36s 处放静音谷）按低能量窗口切分且每段 <= 22s
+        sr = 16000
+        loud = struct.pack("<h", 6000) * (sr // 5)  # 200ms
+        quiet = struct.pack("<h", 0) * (sr // 5)
+        blocks = []
+        for idx in range(45 * 5):
+            # 18.0s~18.6s 和 36.0s~36.6s 为静音停顿
+            if (90 <= idx <= 92) or (180 <= idx <= 182):
+                blocks.append(quiet)
+            else:
+                blocks.append(loud)
+        long_pcm = b"".join(blocks)
+        chunks = _split_pcm_for_sensevoice(long_pcm, max_sec=22.0, min_sec=14.0)
+        self.assertGreaterEqual(len(chunks), 2)
+        self.assertEqual(sum(len(c) for c in chunks), len(long_pcm))
+        for ch in chunks[:-1]:
+            self.assertLessEqual(len(ch), int(22.0 * sr * 2))
+        # 第一个切点应落在 18.0s~18.6s 静音窗内
+        first_cut_sec = len(chunks[0]) / (sr * 2)
+        self.assertGreaterEqual(first_cut_sec, 17.9)
+        self.assertLessEqual(first_cut_sec, 18.7)
+
+        # 配置字段校验
+        cfg = AppConfig.from_dict(
+            {
+                "enable_offline_refine": False,
+                "capsule_always_visible": True,
+                "capsule_pos": ["120", 840],
+            }
+        )
+        self.assertFalse(cfg.enable_offline_refine)
+        self.assertTrue(cfg.capsule_always_visible)
+        self.assertEqual(cfg.capsule_pos, [120, 840])
+        bad_cfg = AppConfig.from_dict({"capsule_pos": ["bad"]})
+        self.assertIsNone(bad_cfg.capsule_pos)
 
 
 if __name__ == "__main__":

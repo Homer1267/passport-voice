@@ -147,4 +147,8 @@ export class CompanionClient {
   async simulatorPtt(): Promise<void> {
     await this.request('/api/simulator/ptt', { method: 'POST', body: JSON.stringify({ frames: 20 }) });
   }
+
+  async previewCapsule(): Promise<void> {
+    await this.request('/api/capsule/preview', { method: 'POST', body: '{}' });
+  }
 }
