@@ -47,7 +47,8 @@ jobs:
 
       - name: Prepare renamed merged binary
         run: |
-          cp firmware/build/FoloToy-AI-Passport-full.bin firmware/build/PassportVoice-AI-Passport-full.bin
+          mkdir -p dist
+          cp firmware/build/FoloToy-AI-Passport-full.bin dist/PassportVoice-AI-Passport-full.bin
 
       - name: Set artifact name
         id: artifact_name
@@ -57,7 +58,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: ${{ steps.artifact_name.outputs.name }}
-          path: firmware/build/PassportVoice-AI-Passport-full.bin
+          path: dist/PassportVoice-AI-Passport-full.bin
           if-no-files-found: error
 
   release:
