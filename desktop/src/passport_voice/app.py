@@ -8,6 +8,7 @@ import threading
 import time
 from typing import Any
 
+from .asr.base import StreamingASRSession, TranscriptionResult
 from .asr.registry import ASRManager
 from .audio_local.mic_capture import LocalMicRecorder
 from .ble.base import BleTransport, ConnectionStatus, DiscoveredDevice, TransportCallbacks
@@ -93,11 +94,26 @@ class PassportVoiceApp:
         self._logs: collections.deque[dict[str, Any]] = collections.deque(maxlen=80)
         self._last_fw: str = ""
         self._battery: dict[str, Any] | None = None
+        self._live_partial: str = ""
+        self._asr_loading: bool = False
+        self._stream_lock = threading.Lock()
+        self._stream_session: StreamingASRSession | None = None
+        self._stream_sid: int | None = None
+        self._stream_queue: queue.Queue[tuple[str, int, bytes]] = queue.Queue()
+        self._stream_stop = threading.Event()
+        self._stream_thread: threading.Thread | None = None
+        self._stream_done_event = threading.Event()
+        self._stream_done_event.set()
+        self._stream_final_result: TranscriptionResult | None = None
+        self._stream_error: str = ""
 
         self._session = SessionManager(
             send_control=self._send_control,
             on_ready=self._on_device_ready,
             on_recording_state=self._on_recording_state,
+            on_session_start=self._on_stream_start,
+            on_audio_chunk=self._on_stream_audio_chunk,
+            on_session_cancel=self._on_stream_cancel,
             on_session_complete=self._on_ble_session_complete,
             on_button_action=self._on_button_action,
             on_battery=self._on_battery,
@@ -130,6 +146,13 @@ class PassportVoiceApp:
         if self._started:
             return
         self._started = True
+        self._stream_stop.clear()
+        self._stream_thread = threading.Thread(
+            target=self._stream_worker_loop,
+            name="asr-stream",
+            daemon=True,
+        )
+        self._stream_thread.start()
         if self._simulator_mode:
             self._sim_transport.start()
             self._sim_transport.scan()
@@ -140,11 +163,33 @@ class PassportVoiceApp:
             if cfg.preferred_device_id and cfg.auto_reconnect and self._ble_transport.is_available():
                 self.log(f"正在尝试自动重连已记住的设备：{cfg.preferred_device_name or cfg.preferred_device_id}")
                 self._ble_transport.connect(cfg.preferred_device_id, cfg.preferred_device_name)
+        # 后台预热加载本地 ASR 模型，避免首次说话卡在 THINKING
+        threading.Thread(target=self._warmup_asr_async, name="asr-warmup", daemon=True).start()
+
+    def _warmup_asr_async(self) -> None:
+        cfg = self.config_store.get()
+        with self._lock:
+            self._asr_loading = True
+        self._emit_state()
+        try:
+            self.log(f"正在后台预加载本地语音识别模型 ({cfg.asr_engine})…")
+            self.asr_manager.warmup(cfg)
+            self.log(f"本地语音识别模型已就绪 ({cfg.asr_engine})")
+        except Exception as exc:
+            self.log(f"模型预加载跳过：{exc}", level="warn")
+        finally:
+            with self._lock:
+                self._asr_loading = False
+            self._emit_state()
 
     def stop(self) -> None:
         if not self._started:
             return
         self._started = False
+        self._stream_stop.set()
+        self._stream_queue.put(("stop", 0, b""))
+        if self._stream_thread and self._stream_thread.is_alive():
+            self._stream_thread.join(timeout=2.0)
         try:
             if self.mic.is_recording:
                 self.mic.stop()
@@ -226,6 +271,94 @@ class PassportVoiceApp:
         else:
             self.log(f"收到硬件按键动作：{action}（当前已暂停自动上屏/按键注入）")
 
+    # ---------- 实时流式识别工作线程 ----------
+
+    def _set_live_partial(self, text: str, *, active: bool) -> None:
+        with self._lock:
+            self._live_partial = text
+        self.events.publish("partial", {"text": text, "active": active})
+
+    def _on_stream_start(self, session_id: int) -> None:
+        self._stream_done_event.clear()
+        self._stream_final_result = None
+        self._stream_error = ""
+        self._set_live_partial("", active=True)
+        self._stream_queue.put(("start", session_id, b""))
+
+    def _on_stream_audio_chunk(self, session_id: int, pcm_bytes: bytes) -> None:
+        if pcm_bytes:
+            self._stream_queue.put(("chunk", session_id, pcm_bytes))
+
+    def _on_stream_cancel(self, session_id: int) -> None:
+        self._stream_queue.put(("cancel", session_id, b""))
+        self._set_live_partial("", active=False)
+
+    def _stream_worker_loop(self) -> None:
+        while not self._stream_stop.is_set():
+            try:
+                kind, sid, data = self._stream_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if kind == "stop":
+                break
+            if kind == "start":
+                with self._stream_lock:
+                    if self._stream_session is not None:
+                        self._stream_session.cancel()
+                        self._stream_session = None
+                    self._stream_sid = sid
+                    self._stream_final_result = None
+                    self._stream_error = ""
+                try:
+                    cfg = self.config_store.get()
+                    sess = self.asr_manager.create_streaming_session(cfg)
+                    with self._stream_lock:
+                        if self._stream_sid == sid:
+                            self._stream_session = sess
+                except Exception as exc:
+                    self._stream_error = str(exc)
+                    self.log(f"流式识别初始化提示：{exc}", level="warn")
+                continue
+
+            if kind == "chunk":
+                with self._stream_lock:
+                    sess = self._stream_session if self._stream_sid == sid else None
+                if sess is not None:
+                    try:
+                        partial = sess.feed(data)
+                        if partial is not None:
+                            self._set_live_partial(partial, active=True)
+                    except Exception as exc:
+                        self._stream_error = str(exc)
+                        self.log(f"流式解码异常：{exc}", level="warn")
+                continue
+
+            if kind == "cancel":
+                with self._stream_lock:
+                    if self._stream_sid == sid or sid == -1:
+                        if self._stream_session is not None:
+                            self._stream_session.cancel()
+                            self._stream_session = None
+                        self._stream_sid = None
+                self._stream_done_event.set()
+                continue
+
+            if kind == "finish":
+                res: TranscriptionResult | None = None
+                with self._stream_lock:
+                    sess = self._stream_session if self._stream_sid == sid else None
+                    if self._stream_sid == sid:
+                        self._stream_session = None
+                        self._stream_sid = None
+                if sess is not None:
+                    try:
+                        res = sess.finish()
+                    except Exception as exc:
+                        self._stream_error = str(exc)
+                        self.log(f"流式收尾解码异常：{exc}", level="error")
+                self._stream_final_result = res
+                self._stream_done_event.set()
+
     def _on_ble_session_complete(
         self,
         session_id: int,
@@ -238,13 +371,19 @@ class PassportVoiceApp:
             self._is_processing = True
         self._emit_state()
         try:
+            self._stream_queue.put(("finish", session_id, b""))
+            self._stream_done_event.wait(timeout=15.0)
+            pre_res = self._stream_final_result
+            self._stream_final_result = None
             self._run_asr_and_optimize(
                 pcm_bytes=pcm_bytes,
                 duration_ms=duration_ms,
                 source="simulator" if self._simulator_mode else "ble",
                 ble_session_id=session_id,
+                precomputed_asr=pre_res,
             )
         finally:
+            self._set_live_partial("", active=False)
             with self._lock:
                 self._is_processing = False
             self._emit_state()
@@ -256,10 +395,14 @@ class PassportVoiceApp:
         duration_ms: int,
         source: str,
         ble_session_id: int | None = None,
+        precomputed_asr: TranscriptionResult | None = None,
     ) -> HistoryRecord | None:
         cfg = self.config_store.get()
         try:
-            asr_res = self.asr_manager.transcribe(pcm_bytes, cfg)
+            if precomputed_asr is not None:
+                asr_res = precomputed_asr
+            else:
+                asr_res = self.asr_manager.transcribe(pcm_bytes, cfg)
         except Exception as exc:
             self.log(f"本地语音识别失败：{exc}", level="error")
             if ble_session_id is not None:
@@ -389,23 +532,31 @@ class PassportVoiceApp:
     # ---------- 本机麦克风测试 ----------
 
     def start_local_mic(self) -> None:
-        self.mic.start()
+        mic_sid = -100
+        self._on_stream_start(mic_sid)
+        self.mic.start(on_chunk=lambda chunk: self._on_stream_audio_chunk(mic_sid, chunk))
         with self._lock:
             self._is_recording = True
-        self.log("开始本机麦克风测试录音…")
+        self.log("开始本机麦克风实时录音测试…")
         self._emit_state()
 
     def stop_local_mic(self) -> dict[str, Any]:
+        mic_sid = -100
         pcm_bytes, duration_ms = self.mic.stop()
         with self._lock:
             self._is_recording = False
             self._is_processing = True
         self._emit_state()
         try:
+            self._stream_queue.put(("finish", mic_sid, b""))
+            self._stream_done_event.wait(timeout=15.0)
+            pre_res = self._stream_final_result
+            self._stream_final_result = None
             record = self._run_asr_and_optimize(
                 pcm_bytes=pcm_bytes,
                 duration_ms=duration_ms,
                 source="mic",
+                precomputed_asr=pre_res,
             )
             return {
                 "ok": record is not None,
@@ -413,6 +564,7 @@ class PassportVoiceApp:
                 "record": record.to_dict() if record else None,
             }
         finally:
+            self._set_live_partial("", active=False)
             with self._lock:
                 self._is_processing = False
             self._emit_state()
@@ -424,12 +576,14 @@ class PassportVoiceApp:
         new_cfg = self.config_store.update(patch)
         if (
             old_cfg.asr_engine != new_cfg.asr_engine
+            or old_cfg.streaming_model_dir != new_cfg.streaming_model_dir
             or old_cfg.whisper_model != new_cfg.whisper_model
             or old_cfg.whisper_device != new_cfg.whisper_device
             or old_cfg.sherpa_model_dir != new_cfg.sherpa_model_dir
         ):
             self.asr_manager.unload()
-            self.log(f"已更新本地识别引擎配置：{new_cfg.asr_engine}")
+            self.log(f"已更新本地识别引擎配置：{new_cfg.asr_engine}，正在后台预加载…")
+            threading.Thread(target=self._warmup_asr_async, name="asr-warmup", daemon=True).start()
         self._emit_state()
         return new_cfg.to_public_dict()
 
@@ -495,6 +649,8 @@ class PassportVoiceApp:
             discovered = [d.to_dict() for d in self._discovered]
             is_recording = self._is_recording
             is_processing = self._is_processing
+            live_partial = self._live_partial
+            asr_loading = self._asr_loading
             logs = list(self._logs)[-25:]
 
         return {
@@ -507,6 +663,8 @@ class PassportVoiceApp:
             "discoveredDevices": discovered,
             "isRecording": is_recording,
             "isProcessing": is_processing,
+            "livePartial": live_partial,
+            "asrLoading": asr_loading,
             "simulatorMode": self._simulator_mode,
             "bleAvailable": self._ble_transport.is_available(),
             "micAvailable": self.mic.is_available(),
