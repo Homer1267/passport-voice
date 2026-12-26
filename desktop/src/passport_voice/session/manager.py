@@ -43,6 +43,7 @@ class _ActiveSession:
     final_sequence: int | None = None
     ptt_up_received: bool = False
     max_sequence_seen: int = -1
+    next_stream_seq: int = 0
     missing_recovered: int = 0
     tail_timer: threading.Timer | None = None
 
@@ -56,6 +57,9 @@ class SessionManager:
         send_control: Callable[[bytes], bool],
         on_ready: Callable[[dict[str, object]], None] | None = None,
         on_recording_state: Callable[[bool, int | None], None] | None = None,
+        on_session_start: Callable[[int], None] | None = None,
+        on_audio_chunk: Callable[[int, bytes], None] | None = None,
+        on_session_cancel: Callable[[int], None] | None = None,
         on_session_complete: Callable[[int, bytes, int, int], None] | None = None,
         on_button_action: Callable[[str], None] | None = None,
         on_battery: Callable[[dict[str, object]], None] | None = None,
@@ -66,6 +70,9 @@ class SessionManager:
         self._send_control = send_control
         self._on_ready = on_ready or (lambda _info: None)
         self._on_recording_state = on_recording_state or (lambda _rec, _sid: None)
+        self._on_session_start = on_session_start or (lambda _sid: None)
+        self._on_audio_chunk = on_audio_chunk or (lambda _sid, _pcm: None)
+        self._on_session_cancel = on_session_cancel or (lambda _sid: None)
         self._on_session_complete = on_session_complete or (lambda _sid, _pcm, _dur, _miss: None)
         self._on_button_action = on_button_action or (lambda _act: None)
         self._on_battery = on_battery or (lambda _info: None)
@@ -124,6 +131,7 @@ class SessionManager:
             self._processing_session_id = None
             self._assembler.reset()
         if cancelled_sid is not None:
+            self._on_session_cancel(cancelled_sid)
             self._on_recording_state(False, cancelled_sid)
             self._on_diagnostic(f"连接断开，已取消未完成的语音会话 {cancelled_sid}")
 
@@ -183,13 +191,28 @@ class SessionManager:
             if frame.sequence > session.max_sequence_seen:
                 session.max_sequence_seen = frame.sequence
 
+            # 将连续就绪的音频帧实时顺序推给流式 ASR（若乱序超过 4 帧则自动补静音防止阻塞）
+            stream_chunks: list[bytes] = []
+            silence = silence_frame_pcm()
+            while session.next_stream_seq in session.frames:
+                stream_chunks.append(session.frames[session.next_stream_seq])
+                session.next_stream_seq += 1
+            while session.max_sequence_seen - session.next_stream_seq >= 4:
+                stream_chunks.append(session.frames.get(session.next_stream_seq, silence))
+                session.next_stream_seq += 1
+            sid_for_stream = session.session_id
+
             should_finalize = False
             if session.ptt_up_received and session.final_sequence is not None:
                 if self._has_all_expected_frames_unlocked(session):
                     should_finalize = True
 
             if should_finalize:
-                self._finalize_active_unlocked()
+                self._finalize_active_unlocked(pre_stream_chunks=stream_chunks)
+                return
+
+        for chunk in stream_chunks:
+            self._on_audio_chunk(sid_for_stream, chunk)
 
     def _handle_hello(self, msg: dict[str, object]) -> None:
         with self._lock:
@@ -218,6 +241,7 @@ class SessionManager:
                 last_audio_at=now,
             )
             self._schedule_stall_check_unlocked(session_id)
+        self._on_session_start(session_id)
         self._on_recording_state(True, session_id)
         self._on_diagnostic(f"开始录音会话 {session_id}")
 
@@ -250,6 +274,7 @@ class SessionManager:
                     timer.start()
 
         if empty_session:
+            self._on_session_cancel(session_id)
             self._on_recording_state(False, session_id)
             self._send_control(encode_host_state("ready"))
             self._on_diagnostic(f"会话 {session_id} 无音频帧，已回到就绪状态")
@@ -282,9 +307,11 @@ class SessionManager:
 
             if cancel_action:
                 if was_recording_sid is not None:
+                    self._on_session_cancel(was_recording_sid)
                     self._on_recording_state(False, was_recording_sid)
                     self._send_control(encode_host_state("error", "cancelled"))
                 elif was_processing:
+                    self._on_session_cancel(-1)
                     self._send_control(encode_host_state("ready"))
                 self._on_button_action("session_cancel")
                 return
@@ -303,6 +330,7 @@ class SessionManager:
                 self._processing_session_id = None
                 aborted = True
         if aborted:
+            self._on_session_cancel(session_id)
             self._on_recording_state(False, session_id)
             self._on_diagnostic(f"设备报错，已中止会话 {session_id}：{message}")
 
@@ -338,6 +366,7 @@ class SessionManager:
             else:
                 self._schedule_stall_check_unlocked(session_id)
         if aborted:
+            self._on_session_cancel(session_id)
             self._on_recording_state(False, session_id)
             self._send_control(encode_host_state("error", "audio_stall"))
             self._on_diagnostic(f"会话 {session_id} 超过 {self._stall_timeout_sec:.1f}s 未收到音频，已自动中止")
@@ -379,13 +408,18 @@ class SessionManager:
         ).start()
 
     def _emit_abort(self, session_id: int, reason: str) -> None:
+        self._on_session_cancel(session_id)
         self._on_recording_state(False, session_id)
         self._send_control(encode_host_state("error", reason))
         self._on_diagnostic(f"会话 {session_id} 已中止：{reason}")
 
-    def _finalize_active_unlocked(self) -> None:
+    def _finalize_active_unlocked(self, pre_stream_chunks: list[bytes] | None = None) -> None:
         payload = self._pop_and_assemble_unlocked()
         if payload is not None:
+            sid = payload[0]
+            if pre_stream_chunks:
+                for chunk in pre_stream_chunks:
+                    self._on_audio_chunk(sid, chunk)
             threading.Thread(target=self._dispatch_finalized, args=payload, daemon=True).start()
 
     def _pop_and_assemble_unlocked(self) -> tuple[int, bytes, int, int] | None:
