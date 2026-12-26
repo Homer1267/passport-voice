@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Run desktop unit & e2e tests
+        run: |
+          PYTHONPATH=desktop/src python3 -m unittest discover -s desktop/tests -v
+          python3 -m compileall -q desktop/src desktop/scripts
+          node --check desktop/src/passport_voice/web/static/app.js
+
+  firmware-host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Run firmware host C & Python tests
+        working-directory: firmware
+        run: |
+          test_dir="$(mktemp -d)"
+          cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_ui_pixel_math.c main/ui_pixel_math.c -o "${test_dir}/test_ui_pixel_math" && "${test_dir}/test_ui_pixel_math"
+          cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_ui_battery.c -o "${test_dir}/test_ui_battery" && "${test_dir}/test_ui_battery"
+          cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_ui_charge.c -o "${test_dir}/test_ui_charge" && "${test_dir}/test_ui_charge"
+          cc -std=c11 -Wall -Wextra -Werror -Itests/battery_stubs -Icomponents/bsp/include -Imain tests/test_boot_sound.c main/boot_sound.c -o "${test_dir}/test_boot_sound" && "${test_dir}/test_boot_sound"
+          cc -std=c11 -Wall -Wextra -Werror -Itests/battery_stubs -Icomponents/bsp/include tests/test_bsp_battery.c components/bsp/src/bsp_battery.c -o "${test_dir}/test_bsp_battery"
+          for s in $(seq 0 14); do "${test_dir}/test_bsp_battery" "${s}"; done
+          cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_ui_idle.c -o "${test_dir}/test_ui_idle" && "${test_dir}/test_ui_idle"
+          cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_usb_standby.c -o "${test_dir}/test_usb_standby" && "${test_dir}/test_usb_standby"
+          cc -std=c11 -Wall -Wextra -Werror -DCONFIG_PM_ENABLE=1 -Itests/power_stubs -Itests/battery_stubs -Icomponents/bsp/include tests/test_bsp_audio_power.c components/bsp/src/bsp_audio.c -o "${test_dir}/test_bsp_audio_power" && "${test_dir}/test_bsp_audio_power"
+          cc -std=c11 -Wall -Wextra -Werror -Itests/lvgl_power_stubs -Itests/power_stubs -Itests/battery_stubs tests/test_lvgl_power.c components/bsp/src/bsp_display_lvgl.c -o "${test_dir}/test_lvgl_power" && "${test_dir}/test_lvgl_power"
+          cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_button_gesture.c -o "${test_dir}/test_button_gesture" && "${test_dir}/test_button_gesture"
+          cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_ble_tx_retry.c main/ble_tx_retry.c -o "${test_dir}/test_ble_tx_retry" && "${test_dir}/test_ble_tx_retry"
+          cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_ble_capture_end.c main/ble_capture_end.c -o "${test_dir}/test_ble_capture_end" && "${test_dir}/test_ble_capture_end"
+          cc -std=c11 -Wall -Wextra -Werror -Itests/ble_mbuf_stubs -Imain tests/test_ble_audio_mbuf.c main/ble_audio_mbuf.c -o "${test_dir}/test_ble_audio_mbuf" && "${test_dir}/test_ble_audio_mbuf"
+          cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_diag_journal.c main/diag_journal.c -o "${test_dir}/test_diag_journal" && "${test_dir}/test_diag_journal"
+          python3 tests/test_device_diagnostics.py
+          python3 tests/test_verify_firmware.py
+          rm -rf "${test_dir}"

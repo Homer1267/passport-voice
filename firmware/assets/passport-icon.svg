@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="pvGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#67E8F9"/>
+      <stop offset="100%" stop-color="#14B8A6"/>
+    </linearGradient>
+    <radialGradient id="pvGlow" cx="50%" cy="46%" r="44%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#0B1018" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="64" height="64" rx="12" fill="#0B1018"/>
+  <circle cx="32" cy="30" r="28" fill="url(#pvGlow)"/>
+  <rect x="25.4" y="12.4" width="13.2" height="26.7" rx="6.6" fill="url(#pvGrad)"/>
+  <line x1="29.4" y1="20.5" x2="34.6" y2="20.5" stroke="#0B1018" stroke-opacity="0.42" stroke-width="1.3" stroke-linecap="round"/>
+  <line x1="29.4" y1="24.5" x2="34.6" y2="24.5" stroke="#0B1018" stroke-opacity="0.42" stroke-width="1.3" stroke-linecap="round"/>
+  <line x1="29.4" y1="28.5" x2="34.6" y2="28.5" stroke="#0B1018" stroke-opacity="0.42" stroke-width="1.3" stroke-linecap="round"/>
+  <path d="M20.4 31 A11.6 11.6 0 0 0 43.6 31" fill="none" stroke="url(#pvGrad)" stroke-width="3.1" stroke-linecap="round"/>
+  <line x1="32" y1="42.6" x2="32" y2="49.5" stroke="url(#pvGrad)" stroke-width="3.1" stroke-linecap="round"/>
+  <line x1="25" y1="49.5" x2="39" y2="49.5" stroke="url(#pvGrad)" stroke-width="3.1" stroke-linecap="round"/>
+  <path d="M17.3 18 A17 17 0 0 0 17.3 35" fill="none" stroke="#67E8F9" stroke-opacity="0.9" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M46.7 18 A17 17 0 0 1 46.7 35" fill="none" stroke="#67E8F9" stroke-opacity="0.9" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M11.5 16.5 A22.8 22.8 0 0 0 11.5 36.5" fill="none" stroke="#2DD4BF" stroke-opacity="0.58" stroke-width="2.3" stroke-linecap="round"/>
+  <path d="M52.5 16.5 A22.8 22.8 0 0 1 52.5 36.5" fill="none" stroke="#2DD4BF" stroke-opacity="0.58" stroke-width="2.3" stroke-linecap="round"/>
+</svg>

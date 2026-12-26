@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Passport Voice — 本地 AI 麦克风</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true"></div>
+          <div>
+            <h1>Passport Voice</h1>
+            <p class="subtitle">纯本地语音识别 · 快捷蓝牙配对 · 智能表达优化 · 无账号</p>
+          </div>
+        </div>
+        <div class="status-group">
+          <span id="status-pill" class="pill pill-neutral">未连接</span>
+          <span id="battery-pill" class="pill pill-neutral" hidden>--%</span>
+          <span id="recording-pill" class="pill pill-recording" hidden>录音中</span>
+          <span id="processing-pill" class="pill pill-processing" hidden>处理中</span>
+          <span id="engine-pill" class="pill pill-engine">faster-whisper</span>
+        </div>
+      </header>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="pair" type="button">快捷配对与测试</button>
+        <button class="tab" data-tab="optimize" type="button">表达优化与演练</button>
+        <button class="tab" data-tab="history" type="button">历史记录</button>
+        <button class="tab" data-tab="settings" type="button">本地识别与设置</button>
+      </nav>
+
+      <main class="content">
+        <!-- 1. 快捷配对与测试 -->
+        <section id="tab-pair" class="tab-panel active">
+          <div class="grid-two">
+            <div class="card">
+              <div class="card-header">
+                <h2>AI Passport 快捷配对</h2>
+                <label class="switch-inline">
+                  <input id="sim-toggle" type="checkbox" />
+                  <span>模拟设备模式</span>
+                </label>
+              </div>
+              <div class="kv-list">
+                <div class="kv-row">
+                  <span class="kv-label">当前设备</span>
+                  <span id="current-device-name" class="kv-value">无已连接设备</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-label">设备标识</span>
+                  <code id="current-device-id" class="kv-code">—</code>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-label">已记住首选</span>
+                  <span id="preferred-device" class="kv-value">未设置</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-label">协议与状态</span>
+                  <span id="protocol-meta" class="kv-value">BLE V1 · IMA ADPCM 16kHz</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-label">设备电量</span>
+                  <span id="battery-meta" class="kv-value">—</span>
+                </div>
+              </div>
+              <div class="btn-row">
+                <button id="btn-scan" class="btn btn-primary" type="button">扫描附近设备</button>
+                <button id="btn-forget" class="btn btn-danger" type="button" disabled>忘记并断开</button>
+              </div>
+              <div id="ble-hint" class="notice" hidden></div>
+              <div id="discovered-container" class="device-list" hidden>
+                <div class="list-title">发现的兼容设备</div>
+                <div id="discovered-list"></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>快速测试与按键说明</h2>
+              </div>
+              <div class="keymap">
+                <div class="keymap-item"><kbd>UP 单击</kbd><span>开始 / 结束录音并上屏</span></div>
+                <div class="keymap-item"><kbd>DOWN 单击</kbd><span>发送回车</span></div>
+                <div class="keymap-item"><kbd>OK 单击</kbd><span>空闲删字 / 进行中取消</span></div>
+                <div class="keymap-item"><kbd>OK 长按</kbd><span>空闲清空 / 进行中取消</span></div>
+              </div>
+
+              <div class="divider"></div>
+              <h3 class="sub-heading">本机麦克风测试</h3>
+              <p class="muted">无需硬件，直接用电脑麦克风走完「本地识别 → 表达优化 → 自动上屏」。</p>
+              <div class="btn-row">
+                <button id="btn-mic-toggle" class="btn btn-primary" type="button">开始本机录音测试</button>
+              </div>
+
+              <div class="divider"></div>
+              <h3 class="sub-heading">模拟硬件指令</h3>
+              <p class="muted">在模拟设备模式下验证 BLE V1 协议帧重组与按键映射。</p>
+              <div class="btn-row wrap">
+                <button id="btn-sim-ptt" class="btn btn-secondary" type="button">发送模拟语音帧</button>
+                <button id="btn-sim-enter" class="btn btn-secondary" type="button">模拟 DOWN (回车)</button>
+                <button id="btn-sim-del" class="btn btn-secondary" type="button">模拟 OK (删字)</button>
+                <button id="btn-sim-clear" class="btn btn-secondary" type="button">模拟 OK 长按 (清空)</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>实时运行日志</h2>
+              <span class="muted">所有音频与文本仅在本地处理</span>
+            </div>
+            <div id="log-box" class="log-box"></div>
+          </div>
+        </section>
+
+        <!-- 2. 表达优化与演练 -->
+        <section id="tab-optimize" class="tab-panel">
+          <div class="card">
+            <div class="card-header">
+              <h2>表达优化场景预设</h2>
+              <div class="toggle-group">
+                <label class="switch-inline">
+                  <input id="opt-rule-enabled" type="checkbox" />
+                  <span>本地规则清洗</span>
+                </label>
+                <label class="switch-inline">
+                  <input id="opt-llm-enabled" type="checkbox" />
+                  <span>LLM 深度润色</span>
+                </label>
+              </div>
+            </div>
+            <div id="preset-grid" class="preset-grid"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>表达优化实时演练场</h2>
+              <button id="btn-run-preview" class="btn btn-primary" type="button">立即优化测试</button>
+            </div>
+            <textarea
+              id="preview-input"
+              class="textarea"
+              rows="4"
+              placeholder="输入一段口语测试，例如：嗯那个，我觉得我们周五，不对，改到下周一再把 cloud code 和 faster whisper 接进 ai passport 吧，然后呢就是说不要不要做账号登录了。"
+            ></textarea>
+            <div class="preview-meta" id="preview-meta"></div>
+            <div class="grid-two">
+              <div class="result-box">
+                <div class="result-title">本地规则清洗结果（零延迟）</div>
+                <pre id="preview-rule-output" class="result-content">—</pre>
+              </div>
+              <div class="result-box result-box-primary">
+                <div class="result-title">
+                  最终输出
+                  <span id="preview-llm-badge" class="badge" hidden>LLM</span>
+                </div>
+                <pre id="preview-final-output" class="result-content">—</pre>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>专有词热词库</h2>
+              <button id="btn-save-hotwords" class="btn btn-primary" type="button">保存热词库</button>
+            </div>
+            <p class="muted">每行一个热词，格式：<code>标准写法 | 常见误识别别名1, 别名2</code>。识别与表达优化时自动校正。</p>
+            <textarea id="hotwords-editor" class="textarea code-area" rows="6"></textarea>
+            <div id="hotwords-feedback" class="feedback"></div>
+          </div>
+        </section>
+
+        <!-- 3. 历史记录 -->
+        <section id="tab-history" class="tab-panel">
+          <div class="card">
+            <div class="card-header">
+              <h2>本地转写历史</h2>
+              <div class="btn-row inline">
+                <input id="history-search" class="input search-input" type="search" placeholder="搜索关键词…" />
+                <button id="btn-refresh-history" class="btn btn-secondary" type="button">刷新</button>
+                <button id="btn-clear-history" class="btn btn-danger" type="button">清空历史</button>
+              </div>
+            </div>
+            <div id="history-list" class="history-list"></div>
+          </div>
+        </section>
+
+        <!-- 4. 本地识别与设置 -->
+        <section id="tab-settings" class="tab-panel">
+          <div class="grid-two">
+            <div class="card">
+              <div class="card-header">
+                <h2>本地语音识别（ASR）</h2>
+              </div>
+              <div class="form-grid">
+                <label class="field">
+                  <span>识别引擎</span>
+                  <select id="cfg-asr-engine" class="input">
+                    <option value="faster-whisper">faster-whisper（CUDA RTX 3060 Ti 加速 / 多语言强）</option>
+                    <option value="sherpa-onnx">sherpa-onnx / SenseVoiceSmall（中英混说极速轻量）</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Whisper 模型</span>
+                  <select id="cfg-whisper-model" class="input">
+                    <option value="large-v3-turbo">large-v3-turbo（推荐 RTX 3060 Ti 8GB）</option>
+                    <option value="medium">medium（均衡）</option>
+                    <option value="small">small（轻量快速）</option>
+                    <option value="base">base（极速）</option>
+                  </select>
+                </label>
+                <div class="form-row-2">
+                  <label class="field">
+                    <span>计算设备</span>
+                    <select id="cfg-whisper-device" class="input">
+                      <option value="auto">自动（优先 CUDA）</option>
+                      <option value="cuda">CUDA GPU</option>
+                      <option value="cpu">CPU</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>默认语言</span>
+                    <input id="cfg-whisper-language" class="input" type="text" placeholder="zh / en / auto" />
+                  </label>
+                </div>
+                <label class="field">
+                  <span>SenseVoice 模型目录（可选，留空自动查找默认目录）</span>
+                  <input id="cfg-sherpa-dir" class="input" type="text" placeholder="~/.passport-voice/models/sherpa-onnx-sense-voice-..." />
+                </label>
+                <div id="asr-status-box" class="status-note"></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>可选 LLM 润色接口</h2>
+                <button id="btn-test-llm" class="btn btn-secondary" type="button">测试连接</button>
+              </div>
+              <div class="form-grid">
+                <label class="field">
+                  <span>服务类型</span>
+                  <select id="cfg-llm-provider" class="input">
+                    <option value="ollama">本地 Ollama / llama.cpp（推荐纯离线）</option>
+                    <option value="openai_compatible">自定义 OpenAI 兼容接口</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>接口地址 (Base URL)</span>
+                  <input id="cfg-llm-url" class="input" type="text" placeholder="http://127.0.0.1:11434/v1" />
+                </label>
+                <div class="form-row-2">
+                  <label class="field">
+                    <span>模型名称</span>
+                    <input id="cfg-llm-model" class="input" type="text" placeholder="qwen2.5:7b" />
+                  </label>
+                  <label class="field">
+                    <span>超时 (秒)</span>
+                    <input id="cfg-llm-timeout" class="input" type="number" min="1.5" max="60" step="0.5" />
+                  </label>
+                </div>
+                <label class="field">
+                  <span>API Key（本地 Ollama 可留空，仅存本地）</span>
+                  <input id="cfg-llm-key" class="input" type="password" placeholder="留空则保持当前值" />
+                </label>
+                <label class="field">
+                  <span>自定义风格 System Prompt</span>
+                  <textarea id="cfg-custom-prompt" class="textarea" rows="3"></textarea>
+                </label>
+                <div id="llm-test-feedback" class="feedback"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>系统交互与本地存储</h2>
+              <button id="btn-save-settings" class="btn btn-primary" type="button">保存全部设置</button>
+            </div>
+            <div class="checkbox-row">
+              <label class="switch-inline">
+                <input id="cfg-auto-reconnect" type="checkbox" />
+                <span>自动重连已记住的设备</span>
+              </label>
+              <label class="switch-inline">
+                <input id="cfg-auto-paste" type="checkbox" />
+                <span>识别完成后自动粘贴到光标处</span>
+              </label>
+              <label class="switch-inline">
+                <input id="cfg-restore-clip" type="checkbox" />
+                <span>粘贴后自动恢复原剪贴板</span>
+              </label>
+            </div>
+            <p class="muted">本地数据目录：<code id="data-dir-path">—</code>（无任何账号登录、无云端上传、无遥测）</p>
+            <div id="settings-feedback" class="feedback"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast" hidden></div>
+    <script src="/static/app.js"></script>
+  </body>
+</html>
