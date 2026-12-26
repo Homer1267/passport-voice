@@ -1,4 +1,4 @@
-"""ASR 引擎抽象接口与音频格式辅助函数。"""
+"""ASR 引擎抽象接口、流式识别会话与音频格式辅助函数。"""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ class TranscriptionResult:
 
 
 def pcm16_bytes_to_float32_samples(pcm_bytes: bytes) -> Any:
-    """将小端 int16 PCM 转为 [-1.0, 1.0] float32 数组（有 numpy 时返回 ndarray，否则返回 array('f')）。"""
+    """将小端 int16 PCM 转为 [-1.0, 1.0] float32 数组（有 numpy 时返回 ndarray，否则返回 list）。"""
     try:
         import numpy as np
 
@@ -44,10 +44,39 @@ def format_hotwords_prompt(hotwords: list[dict[str, Any]]) -> str:
     return "常用专有词：" + "、".join(terms) + "。"
 
 
+class StreamingASRSession(ABC):
+    """实时流式语音识别会话：录音期间持续 feed，结束时秒级 finish。"""
+
+    @abstractmethod
+    def feed(self, pcm_bytes: bytes) -> str | None:
+        """喂入新增的 16kHz 单声道 int16 PCM；若产出新的 partial 文本则返回该文本。"""
+
+    @abstractmethod
+    def finish(self) -> TranscriptionResult:
+        """推入尾部静音并完成最终解码。"""
+
+    @abstractmethod
+    def cancel(self) -> None:
+        """中止并释放流式会话。"""
+
+
 class ASREngine(ABC):
     """本地语音识别引擎基类。"""
 
     engine_name: str = ""
+
+    def warmup(self) -> None:
+        """可选：提前加载模型到内存/显存，避免首次录音卡顿。"""
+
+    def create_streaming_session(
+        self,
+        *,
+        language: str = "zh",
+        hotwords: list[dict[str, Any]] | None = None,
+    ) -> StreamingASRSession | None:
+        """若引擎支持边说边识别，返回一个新的流式会话；否则返回 None。"""
+        del language, hotwords
+        return None
 
     @abstractmethod
     def transcribe(
