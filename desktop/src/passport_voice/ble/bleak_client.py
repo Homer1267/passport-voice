@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import threading
@@ -31,10 +32,12 @@ class BleakPassportTransport(BleTransport):
         self,
         callbacks: TransportCallbacks,
         get_preferred_device: callable | None = None,
+        get_preferred_device_name: callable | None = None,
         should_auto_reconnect: callable | None = None,
     ) -> None:
         self._cb = callbacks
         self._get_preferred_device = get_preferred_device or (lambda: None)
+        self._get_preferred_device_name = get_preferred_device_name or (lambda: None)
         self._should_auto_reconnect = should_auto_reconnect or (lambda: False)
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
@@ -48,6 +51,10 @@ class BleakPassportTransport(BleTransport):
         self._hello_received = False
         self._reconnect_task: asyncio.Task[None] | None = None
         self._op_lock: asyncio.Lock | None = None
+        # 严格保序的单线程派发器：避免在 bleak-ble asyncio 线程内直接回调
+        # SessionManager -> send_control().result() 导致事件循环同线程死锁。
+        self._dispatch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ble-dispatch")
+        self._dispatch_closed = False
 
     def is_available(self) -> bool:
         return is_bleak_installed()
@@ -77,6 +84,8 @@ class BleakPassportTransport(BleTransport):
             loop.call_soon_threadsafe(loop.stop)
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3.0)
+        self._dispatch_closed = True
+        self._dispatch_pool.shutdown(wait=False, cancel_futures=True)
 
     def _run_loop(self) -> None:
         loop = asyncio.new_event_loop()
@@ -223,11 +232,11 @@ class BleakPassportTransport(BleTransport):
                         info_bytes = await client.read_gatt_char(INFO_UUID)
                         if info_bytes:
                             self._hello_received = True
-                            self._cb.on_control(bytes(info_bytes))
+                            self._submit_dispatch(self._cb.on_control, bytes(info_bytes))
                     except Exception as exc:
-                        self._cb.on_diagnostic(f"读取 Device info 失败：{exc}")
+                        self._cb.on_diagnostic(f"读取 Device info 失败：{type(exc).__name__}: {exc}")
             except Exception as exc:
-                self._cb.on_diagnostic(f"BLE 连接失败 ({device_id})：{exc}")
+                self._cb.on_diagnostic(f"BLE 连接失败 ({device_id})：{type(exc).__name__}: {exc}")
                 self._client = None
                 self._connected_id = None
                 self._connected_name = None
@@ -237,6 +246,14 @@ class BleakPassportTransport(BleTransport):
                     pass
                 self._cb.on_status(ConnectionStatus.ERROR, device_id, resolved_name, str(exc))
 
+    def _submit_dispatch(self, fn: Any, arg: bytes) -> None:
+        if self._dispatch_closed:
+            return
+        try:
+            self._dispatch_pool.submit(fn, arg)
+        except RuntimeError:
+            pass
+
     def _handle_control_notify(self, _sender: Any, data: bytearray) -> None:
         raw = bytes(data)
         try:
@@ -245,10 +262,10 @@ class BleakPassportTransport(BleTransport):
                 self._hello_received = True
         except Exception:
             pass
-        self._cb.on_control(raw)
+        self._submit_dispatch(self._cb.on_control, raw)
 
     def _handle_audio_notify(self, _sender: Any, data: bytearray) -> None:
-        self._cb.on_audio(bytes(data))
+        self._submit_dispatch(self._cb.on_audio, bytes(data))
 
     def disconnect(self) -> None:
         self._manual_disconnect = True
@@ -285,11 +302,19 @@ class BleakPassportTransport(BleTransport):
         client = self._client
         if not loop or not loop.is_running() or client is None:
             return False
+        # 双保险：若调用方意外处于事件循环线程本身，异步投递而非阻塞等待自身。
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            loop.create_task(self._write_control_async(client, payload))
+            return True
         fut = asyncio.run_coroutine_threadsafe(self._write_control_async(client, payload), loop)
         try:
             return bool(fut.result(timeout=3.0))
         except Exception as exc:
-            self._cb.on_diagnostic(f"Control 写入失败：{exc}")
+            self._cb.on_diagnostic(f"Control 写入失败：{type(exc).__name__}: {exc}")
             return False
 
     async def _write_control_async(self, client: Any, payload: bytes) -> bool:
@@ -311,6 +336,6 @@ class BleakPassportTransport(BleTransport):
             if not preferred:
                 continue
             try:
-                await self._connect_async(preferred, None)
+                await self._connect_async(preferred, self._get_preferred_device_name())
             except Exception:
                 await asyncio.sleep(5.0)
