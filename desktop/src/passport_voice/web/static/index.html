@@ -35,6 +35,18 @@
       <main class="content">
         <!-- 1. 快捷配对与测试 -->
         <section id="tab-pair" class="tab-panel active">
+          <div class="card live-card">
+            <div class="card-header">
+              <h2>
+                <span id="live-dot" class="live-dot"></span>
+                实时语音识别（边说边出字）
+              </h2>
+              <span id="live-meta" class="muted" style="margin: 0">待机中 · 按住或单击硬件 UP 键开始说话</span>
+            </div>
+            <div id="live-caption" class="live-caption">等待语音输入…</div>
+            <div id="live-last-final" class="live-last-final" hidden></div>
+          </div>
+
           <div class="grid-two">
             <div class="card">
               <div class="card-header">
@@ -199,9 +211,14 @@
                 <label class="field">
                   <span>识别引擎</span>
                   <select id="cfg-asr-engine" class="input">
-                    <option value="faster-whisper">faster-whisper（CUDA RTX 3060 Ti 加速 / 多语言强）</option>
-                    <option value="sherpa-onnx">sherpa-onnx / SenseVoiceSmall（中英混说极速轻量）</option>
+                    <option value="sherpa-streaming">sherpa-streaming（推荐 · Paraformer 中英双语实时流式，边说边识别）</option>
+                    <option value="sherpa-onnx">sherpa-onnx / SenseVoiceSmall（离线极速，自动标点）</option>
+                    <option value="faster-whisper">faster-whisper（多语言强，需下载 Whisper 模型）</option>
                   </select>
+                </label>
+                <label class="field">
+                  <span>流式模型目录（可选，留空自动查找默认目录）</span>
+                  <input id="cfg-streaming-dir" class="input" type="text" placeholder="~/.passport-voice/models/sherpa-onnx-streaming-paraformer-bilingual-zh-en" />
                 </label>
                 <label class="field">
                   <span>Whisper 模型</span>
