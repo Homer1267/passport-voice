@@ -30,7 +30,7 @@ class LocalMicRecorder:
     def is_available(self) -> bool:
         return is_sounddevice_installed()
 
-    def start(self) -> None:
+    def start(self, on_chunk: Any = None) -> None:
         if not self.is_available():
             raise RuntimeError("未安装 sounddevice。请运行 pip install sounddevice numpy")
         with self._lock:
@@ -50,6 +50,11 @@ class LocalMicRecorder:
                 with self._lock:
                     if self._stream is not None:
                         self._chunks.append(raw)
+                if on_chunk is not None and raw:
+                    try:
+                        on_chunk(raw)
+                    except Exception:
+                        pass
 
             stream = sd.RawInputStream(
                 samplerate=self.sample_rate,
