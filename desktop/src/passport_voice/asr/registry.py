@@ -1,4 +1,4 @@
-"""本地双引擎管理器：环境探测、懒加载、热切换与资源释放。"""
+"""本地多引擎管理器：实时流式 sherpa-streaming、SenseVoice、faster-whisper。"""
 
 from __future__ import annotations
 
@@ -6,10 +6,11 @@ import threading
 from typing import Any
 
 from ..config import AppConfig, get_models_dir
-from .base import ASREngine, TranscriptionResult
+from .base import ASREngine, StreamingASRSession, TranscriptionResult
 from .faster_whisper_engine import (
     FasterWhisperEngine,
     detect_cuda_device_count,
+    is_cuda_runtime_usable,
     is_faster_whisper_installed,
     resolve_whisper_runtime,
 )
@@ -18,10 +19,14 @@ from .sherpa_engine import (
     is_sherpa_installed,
     resolve_sensevoice_model_dir,
 )
+from .sherpa_streaming_engine import (
+    SherpaStreamingEngine,
+    resolve_streaming_model_dir,
+)
 
 
 class ASRManager:
-    """统一管理 faster-whisper 与 sherpa-onnx 的切换与调用。"""
+    """统一管理 sherpa-streaming、sherpa-onnx、faster-whisper 的切换、预热与调用。"""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -30,17 +35,43 @@ class ASRManager:
 
     def get_capabilities(self, cfg: AppConfig) -> dict[str, Any]:
         cuda_count = detect_cuda_device_count()
+        cuda_usable = is_cuda_runtime_usable()
         whisper_dev, whisper_comp = resolve_whisper_runtime(
             cfg.whisper_device, cfg.whisper_compute_type
         )
         sensevoice_dir = resolve_sensevoice_model_dir(cfg.sherpa_model_dir)
+        streaming_resolved = resolve_streaming_model_dir(cfg.streaming_model_dir)
         return {
             "activeEngine": cfg.asr_engine,
             "cudaDevices": cuda_count,
+            "cudaUsable": cuda_usable,
             "modelsDir": str(get_models_dir()),
             "engines": {
+                "sherpa-streaming": {
+                    "installed": is_sherpa_installed(),
+                    "streaming": True,
+                    "modelDirFound": streaming_resolved is not None,
+                    "resolvedModelDir": str(streaming_resolved[0]) if streaming_resolved else "",
+                    "loaded": (
+                        self._active_engine is not None
+                        and self._active_engine.engine_name == "sherpa-streaming"
+                        and self._active_engine.is_loaded()
+                    ),
+                },
+                "sherpa-onnx": {
+                    "installed": is_sherpa_installed(),
+                    "streaming": False,
+                    "modelDirFound": sensevoice_dir is not None,
+                    "resolvedModelDir": str(sensevoice_dir) if sensevoice_dir else "",
+                    "loaded": (
+                        self._active_engine is not None
+                        and self._active_engine.engine_name == "sherpa-onnx"
+                        and self._active_engine.is_loaded()
+                    ),
+                },
                 "faster-whisper": {
                     "installed": is_faster_whisper_installed(),
+                    "streaming": False,
                     "model": cfg.whisper_model,
                     "resolvedDevice": whisper_dev,
                     "resolvedComputeType": whisper_comp,
@@ -50,20 +81,12 @@ class ASRManager:
                         and self._active_engine.is_loaded()
                     ),
                 },
-                "sherpa-onnx": {
-                    "installed": is_sherpa_installed(),
-                    "modelDirFound": sensevoice_dir is not None,
-                    "resolvedModelDir": str(sensevoice_dir) if sensevoice_dir else "",
-                    "loaded": (
-                        self._active_engine is not None
-                        and self._active_engine.engine_name == "sherpa-onnx"
-                        and self._active_engine.is_loaded()
-                    ),
-                },
             },
         }
 
     def _build_key(self, cfg: AppConfig) -> tuple[str, ...]:
+        if cfg.asr_engine == "sherpa-streaming":
+            return ("sherpa-streaming", cfg.streaming_model_dir, str(cfg.sherpa_num_threads))
         if cfg.asr_engine == "sherpa-onnx":
             return ("sherpa-onnx", cfg.sherpa_model_dir, str(cfg.sherpa_num_threads))
         return (
@@ -78,12 +101,16 @@ class ASRManager:
         with self._lock:
             if self._active_engine is not None and self._active_key == key:
                 return self._active_engine
-            # 切换引擎或模型时先卸载旧模型释放显存/内存
             if self._active_engine is not None:
                 self._active_engine.unload()
                 self._active_engine = None
-            if cfg.asr_engine == "sherpa-onnx":
-                engine: ASREngine = SherpaSenseVoiceEngine(
+            if cfg.asr_engine == "sherpa-streaming":
+                engine: ASREngine = SherpaStreamingEngine(
+                    model_dir=cfg.streaming_model_dir,
+                    num_threads=cfg.sherpa_num_threads,
+                )
+            elif cfg.asr_engine == "sherpa-onnx":
+                engine = SherpaSenseVoiceEngine(
                     model_dir=cfg.sherpa_model_dir,
                     num_threads=cfg.sherpa_num_threads,
                 )
@@ -96,6 +123,17 @@ class ASRManager:
             self._active_engine = engine
             self._active_key = key
             return engine
+
+    def warmup(self, cfg: AppConfig) -> None:
+        engine = self._get_engine(cfg)
+        engine.warmup()
+
+    def create_streaming_session(self, cfg: AppConfig) -> StreamingASRSession | None:
+        engine = self._get_engine(cfg)
+        return engine.create_streaming_session(
+            language=cfg.whisper_language,
+            hotwords=cfg.hotwords,
+        )
 
     def transcribe(self, pcm_bytes: bytes, cfg: AppConfig) -> TranscriptionResult:
         engine = self._get_engine(cfg)
