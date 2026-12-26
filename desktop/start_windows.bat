@@ -3,9 +3,14 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
+set "SYS_PY=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
+if not exist "%SYS_PY%" (
+    set "SYS_PY=python"
+)
+
 if not exist ".venv\Scripts\python.exe" (
     echo [Passport Voice] 正在创建本地 Python 虚拟环境...
-    python -m venv .venv || (
+    "%SYS_PY%" -m venv .venv || (
         echo 请先安装 Python 3.10+ 并勾选 "Add Python to PATH"
         pause
         exit /b 1
