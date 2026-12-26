@@ -67,8 +67,35 @@
 
     $('#recording-pill').hidden = !state.isRecording;
     $('#processing-pill').hidden = !state.isProcessing;
-    $('#engine-pill').textContent =
-      cfg.asr_engine === 'sherpa-onnx' ? 'SenseVoice (sherpa-onnx)' : `faster-whisper (${cfg.whisper_model || ''})`;
+    if (cfg.asr_engine === 'sherpa-streaming') {
+      $('#engine-pill').textContent = state.asrLoading
+        ? '实时流式模型加载中…'
+        : '实时流式 (Paraformer)';
+    } else if (cfg.asr_engine === 'sherpa-onnx') {
+      $('#engine-pill').textContent = 'SenseVoice (sherpa-onnx)';
+    } else {
+      $('#engine-pill').textContent = `faster-whisper (${cfg.whisper_model || ''})`;
+    }
+
+    // 实时流式识别卡片状态
+    const liveDot = $('#live-dot');
+    const liveMeta = $('#live-meta');
+    if (state.isRecording) {
+      liveDot.className = 'live-dot active';
+      liveMeta.textContent = '正在实时识别… 再按一次 UP 结束并自动上屏';
+    } else if (state.isProcessing) {
+      liveDot.className = 'live-dot loading';
+      liveMeta.textContent = '正在收尾润色并上屏…';
+    } else if (state.asrLoading) {
+      liveDot.className = 'live-dot loading';
+      liveMeta.textContent = '正在后台预加载本地语音模型…';
+    } else {
+      liveDot.className = 'live-dot';
+      liveMeta.textContent = '模型已就绪 · 单击硬件 UP 键开始说话';
+    }
+    if (state.livePartial) {
+      updateLiveCaption(state.livePartial, true);
+    }
 
     // 设备电量与充电状态
     const bat = state.battery;
@@ -173,18 +200,20 @@
 
     // ASR 状态说明
     const asr = state.asr || {};
+    const st = (asr.engines || {})['sherpa-streaming'] || {};
     const fw = (asr.engines || {})['faster-whisper'] || {};
     const sh = (asr.engines || {})['sherpa-onnx'] || {};
     $('#asr-status-box').textContent =
-      `CUDA 设备数：${asr.cudaDevices ?? 0} ｜ ` +
+      `实时流式 Paraformer：${st.installed ? (st.modelDirFound ? (st.loaded ? '已加载就绪' : '已找到模型') : '未下载模型') : '未安装'} ｜ ` +
+      `SenseVoice：${sh.installed ? (sh.modelDirFound ? '已找到模型' : '未下载模型') : '未安装'} ｜ ` +
       `faster-whisper：${fw.installed ? `已安装 (${fw.resolvedDevice}/${fw.resolvedComputeType})` : '未安装'} ｜ ` +
-      `sherpa-onnx：${sh.installed ? (sh.modelDirFound ? '已安装且找到模型' : '已安装但未找到模型目录') : '未安装'} ｜ ` +
       `模型目录：${asr.modelsDir || ''}`;
     $('#data-dir-path').textContent = state.dataDir || '—';
 
     // 设置页表单（未处于编辑脏态时同步）
     if (!settingsDirty) {
-      $('#cfg-asr-engine').value = cfg.asr_engine || 'faster-whisper';
+      $('#cfg-asr-engine').value = cfg.asr_engine || 'sherpa-streaming';
+      $('#cfg-streaming-dir').value = cfg.streaming_model_dir || '';
       $('#cfg-whisper-model').value = cfg.whisper_model || 'large-v3-turbo';
       $('#cfg-whisper-device').value = cfg.whisper_device || 'auto';
       $('#cfg-whisper-language').value = cfg.whisper_language || 'zh';
@@ -197,6 +226,20 @@
       $('#cfg-auto-reconnect').checked = Boolean(cfg.auto_reconnect);
       $('#cfg-auto-paste').checked = Boolean(cfg.auto_paste);
       $('#cfg-restore-clip').checked = Boolean(cfg.restore_clipboard);
+    }
+  }
+
+  function updateLiveCaption(text, active) {
+    const el = $('#live-caption');
+    if (text && text.trim()) {
+      el.textContent = text;
+      el.classList.remove('placeholder');
+    } else if (active) {
+      el.textContent = '正在聆听…';
+      el.classList.add('placeholder');
+    } else {
+      el.textContent = '等待语音输入…';
+      el.classList.add('placeholder');
     }
   }
 
@@ -523,6 +566,7 @@
     const fb = $('#settings-feedback');
     const patch = {
       asr_engine: $('#cfg-asr-engine').value,
+      streaming_model_dir: $('#cfg-streaming-dir').value.trim(),
       whisper_model: $('#cfg-whisper-model').value,
       whisper_device: $('#cfg-whisper-device').value,
       whisper_language: $('#cfg-whisper-language').value.trim() || 'zh',
@@ -586,8 +630,16 @@
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'state') renderState(msg.data);
-        else if (msg.type === 'log') appendLog(msg.data);
+        else if (msg.type === 'partial') {
+          updateLiveCaption(msg.data.text || '', Boolean(msg.data.active));
+        } else if (msg.type === 'log') appendLog(msg.data);
         else if (msg.type === 'history') {
+          const rec = msg.data;
+          if (rec && rec.final_text) {
+            const lastEl = $('#live-last-final');
+            lastEl.hidden = false;
+            lastEl.textContent = `最近已上屏（收尾 ${rec.asr_ms}ms / 优化 ${rec.opt_ms}ms）：${rec.final_text}`;
+          }
           if ($('#tab-history').classList.contains('active')) {
             void loadHistory();
           }
