@@ -23,7 +23,19 @@ jobs:
         run: |
           PYTHONPATH=desktop/src python3 -m unittest discover -s desktop/tests -v
           python3 -m compileall -q desktop/src desktop/scripts
-          node --check desktop/src/passport_voice/web/static/app.js
+
+  web-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Typecheck and build web UI
+        working-directory: web
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
 
   firmware-host-tests:
     runs-on: ubuntu-latest
