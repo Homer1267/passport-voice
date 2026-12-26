@@ -22,7 +22,7 @@ if str(ROOT_SRC) not in sys.path:
 
 from passport_voice.config import get_models_dir  # noqa: E402
 
-STREAMING_ARCHIVE_NAME = "sherpa-onnx-streaming-paraformer-bilingual-zh-en.tar.bz2"
+STREAMING_ARCHIVE_NAME = "sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2"
 STREAMING_DEFAULT_URLS = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + STREAMING_ARCHIVE_NAME,
     "https://ghfast.top/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + STREAMING_ARCHIVE_NAME,
@@ -98,7 +98,7 @@ def main() -> None:
             get_models_dir(),
             STREAMING_ARCHIVE_NAME,
             urls,
-            ("tokens.txt", "encoder.int8.onnx", "decoder.int8.onnx"),
+            ("tokens.txt", "encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx"),
         )
     elif args.engine == "sensevoice":
         urls = (args.url,) if args.url else SENSEVOICE_DEFAULT_URLS
