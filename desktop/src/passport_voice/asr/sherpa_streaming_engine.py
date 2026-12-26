@@ -37,21 +37,11 @@ def _inspect_streaming_dir(folder: Path) -> tuple[str, dict[str, Path]] | None:
     if not tokens.is_file():
         return None
 
-    # 1. 优先识别 Streaming Paraformer（encoder + decoder）
-    enc = folder / "encoder.int8.onnx"
-    if not enc.is_file():
-        enc = folder / "encoder.onnx"
-    dec = folder / "decoder.int8.onnx"
-    if not dec.is_file():
-        dec = folder / "decoder.onnx"
-    if enc.is_file() and dec.is_file():
-        return ("paraformer", {"tokens": tokens, "encoder": enc, "decoder": dec})
-
-    # 2. 兼容 Streaming Zipformer Transducer（encoder-* + decoder-* + joiner-*）
-    enc_list = sorted(folder.glob("encoder-*.int8.onnx")) or sorted(folder.glob("encoder-*.onnx"))
-    dec_list = sorted(folder.glob("decoder-*.int8.onnx")) or sorted(folder.glob("decoder-*.onnx"))
-    join_list = sorted(folder.glob("joiner-*.int8.onnx")) or sorted(folder.glob("joiner-*.onnx"))
-    if enc_list and dec_list and join_list:
+    # 1. 兼容 Streaming Zipformer Transducer（含 joiner*.onnx，如 2025-06-30 命名或带 epoch 后缀）
+    join_list = sorted(folder.glob("joiner*.int8.onnx")) or sorted(folder.glob("joiner*.onnx"))
+    enc_list = sorted(folder.glob("encoder*.int8.onnx")) or sorted(folder.glob("encoder*.onnx"))
+    dec_list = sorted(folder.glob("decoder*.int8.onnx")) or sorted(folder.glob("decoder*.onnx"))
+    if join_list and enc_list and dec_list:
         return (
             "transducer",
             {
@@ -61,6 +51,17 @@ def _inspect_streaming_dir(folder: Path) -> tuple[str, dict[str, Path]] | None:
                 "joiner": join_list[0],
             },
         )
+
+    # 2. Streaming Paraformer（encoder + decoder，无 joiner）
+    enc = folder / "encoder.int8.onnx"
+    if not enc.is_file():
+        enc = folder / "encoder.onnx"
+    dec = folder / "decoder.int8.onnx"
+    if not dec.is_file():
+        dec = folder / "decoder.onnx"
+    if enc.is_file() and dec.is_file():
+        return ("paraformer", {"tokens": tokens, "encoder": enc, "decoder": dec})
+
     return None
 
 
