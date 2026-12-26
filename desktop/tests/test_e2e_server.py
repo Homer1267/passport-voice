@@ -19,17 +19,49 @@ from passport_voice.storage.history import HistoryStore
 from passport_voice.web.server import LocalServer
 
 
+class _FakeStreamingSession:
+    def __init__(self) -> None:
+        self.chunks = 0
+
+    def feed(self, pcm_bytes: bytes) -> str | None:
+        if pcm_bytes:
+            self.chunks += 1
+        return "嗯那个，周五，不对，改到下周一" if self.chunks >= 2 else None
+
+    def finish(self) -> TranscriptionResult:
+        return TranscriptionResult(
+            text="嗯那个，周五，不对，改到下周一给 电子工牌 加本地识别。",
+            language="zh-en",
+            duration_ms=self.chunks * 20,
+            asr_ms=8,
+            engine="fake-streaming-asr",
+            model="test-stream",
+        )
+
+    def cancel(self) -> None:
+        pass
+
+
 class _FakeASRManager:
     def get_capabilities(self, cfg: object) -> dict[str, object]:
         return {
-            "activeEngine": getattr(cfg, "asr_engine", "faster-whisper"),
+            "activeEngine": getattr(cfg, "asr_engine", "sherpa-streaming"),
             "cudaDevices": 0,
+            "cudaUsable": False,
             "modelsDir": "/tmp/fake-models",
             "engines": {
-                "faster-whisper": {"installed": True, "resolvedDevice": "cpu", "resolvedComputeType": "int8"},
-                "sherpa-onnx": {"installed": True, "modelDirFound": True},
+                "sherpa-streaming": {"installed": True, "streaming": True, "modelDirFound": True, "loaded": True},
+                "faster-whisper": {"installed": True, "streaming": False, "resolvedDevice": "cpu", "resolvedComputeType": "int8"},
+                "sherpa-onnx": {"installed": True, "streaming": False, "modelDirFound": True},
             },
         }
+
+    def warmup(self, cfg: object) -> None:
+        del cfg
+
+    def create_streaming_session(self, cfg: object) -> _FakeStreamingSession:
+        del cfg
+        return _FakeStreamingSession()
 
     def transcribe(self, pcm_bytes: bytes, cfg: object) -> TranscriptionResult:
         del cfg
