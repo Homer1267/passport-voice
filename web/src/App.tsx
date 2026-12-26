@@ -58,17 +58,64 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [efOpen, setEfOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
   const companionRef = useRef<CompanionClient>(new CompanionClient(companionUrl));
   const webBtRef = useRef<WebBluetoothPassportClient | null>(null);
   const unsubRef = useRef<(() => void) | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const toastRef = useRef<HTMLDivElement | null>(null);
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = efOpen || settingsOpen;
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    try {
+      toastRef.current?.hidePopover();
+    } catch {
+      // ignore if unsupported/closed
+    }
+    setToast(null);
+  }, []);
 
   const showToast = useCallback((msg: string, error = false) => {
+    // Do not surface background toasts while a modal <dialog> makes the page inert.
+    if (modalOpenRef.current) return;
     setToast({ msg, error });
+    const doc = document as Document & { ariaNotify?: (text: string) => void };
+    if (typeof doc.ariaNotify === 'function') {
+      doc.ariaNotify(msg);
+    } else {
+      setLiveAnnouncement('');
+      window.requestAnimationFrame(() => setLiveAnnouncement(msg));
+    }
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
-  }, []);
+    toastTimerRef.current = window.setTimeout(() => {
+      if (toastRef.current?.contains(document.activeElement)) return;
+      dismissToast();
+    }, 3200);
+  }, [dismissToast]);
+
+  useEffect(() => {
+    const el = toastRef.current;
+    if (!el || !toast) return;
+    try {
+      if (!el.matches(':popover-open')) {
+        el.showPopover();
+      }
+    } catch {
+      // fallback rendered by open state styling
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    if (efOpen || settingsOpen) {
+      dismissToast();
+    }
+  }, [efOpen, settingsOpen, dismissToast]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -362,7 +409,28 @@ export const App: React.FC = () => {
         }}
       />
 
-      {toast && <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.msg}</div>}
+      <div role="region" aria-label="通知" className="toast-region">
+        <div
+          id="pv-toast"
+          ref={toastRef}
+          className={`toast-popover ${toast?.error ? 'error' : ''} ${toast ? 'is-active' : ''}`}
+          {...({ popover: 'manual' } as Record<string, string>)}
+        >
+          <span>{toast?.msg}</span>
+          <button
+            type="button"
+            className="toast-dismiss"
+            aria-label="关闭通知"
+            onClick={dismissToast}
+            {...({ popovertarget: 'pv-toast', popovertargetaction: 'hide' } as Record<string, string>)}
+          >
+            ×
+          </button>
+        </div>
+      </div>
+      <div className="sr-only" aria-live="polite">
+        {liveAnnouncement}
+      </div>
     </div>
   );
 };
