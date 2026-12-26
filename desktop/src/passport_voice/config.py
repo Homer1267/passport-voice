@@ -19,7 +19,7 @@ DEFAULT_HOTWORDS: list[dict[str, Any]] = [
     {"term": "Ollama", "aliases": ["ollama", "奥拉玛"]},
 ]
 
-VALID_ASR_ENGINES = ("faster-whisper", "sherpa-onnx")
+VALID_ASR_ENGINES = ("sherpa-streaming", "sherpa-onnx", "faster-whisper")
 VALID_WHISPER_DEVICES = ("auto", "cuda", "cpu")
 VALID_LLM_PROVIDERS = ("ollama", "openai_compatible")
 VALID_PRESETS = ("raw", "clean", "vibe_coding", "chat", "doc_email", "custom")
@@ -88,8 +88,9 @@ class AppConfig:
     preferred_device_name: str | None = None
     auto_reconnect: bool = True
 
-    # 本地语音识别
-    asr_engine: str = "faster-whisper"
+    # 本地语音识别（默认启用实时流式 Paraformer 中英双语，边说边识别、结束秒上屏）
+    asr_engine: str = "sherpa-streaming"
+    streaming_model_dir: str = ""
     whisper_model: str = "large-v3-turbo"
     whisper_device: str = "auto"
     whisper_compute_type: str = "auto"
@@ -126,7 +127,8 @@ class AppConfig:
             stripped = str(self.preferred_device_name).strip()
             self.preferred_device_name = stripped or None
         if self.asr_engine not in VALID_ASR_ENGINES:
-            self.asr_engine = "faster-whisper"
+            self.asr_engine = "sherpa-streaming"
+        self.streaming_model_dir = str(self.streaming_model_dir or "").strip()
         if self.whisper_device not in VALID_WHISPER_DEVICES:
             self.whisper_device = "auto"
         self.whisper_model = str(self.whisper_model or "small").strip()
