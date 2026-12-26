@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""本地语音识别模型下载辅助脚本（无账号、无需登录）。
+"""本地轻量 CPU 语音识别与标点恢复模型下载脚本（无账号、无需登录）。
 
 示例：
-    python scripts/download_models.py --engine streaming     # 推荐：实时流式 Paraformer 中英双语
+    python scripts/download_models.py --engine bundle        # 推荐：实时流式 Zipformer + 标点模型
+    python scripts/download_models.py --engine streaming     # 实时流式 Zipformer 中文 int8
+    python scripts/download_models.py --engine punctuation   # 轻量 CPU 标点恢复（~62 MB）
     python scripts/download_models.py --engine sensevoice    # 离线极速 SenseVoiceSmall
     python scripts/download_models.py --engine whisper --model small --mirror https://hf-mirror.com
 """
@@ -29,11 +31,42 @@ STREAMING_DEFAULT_URLS = (
     "https://gh-proxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + STREAMING_ARCHIVE_NAME,
 )
 
+PUNCT_DIR_NAME = "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8"
+PUNCT_ARCHIVE_NAME = PUNCT_DIR_NAME + ".tar.bz2"
+PUNCT_MODELSCOPE_BASE = (
+    "https://modelscope.cn/models/ranger810/" + PUNCT_DIR_NAME + "/resolve/master"
+)
+PUNCT_MODELSCOPE_FILES = ("config.yaml", "tokens.json", "model.int8.onnx")
+PUNCT_DEFAULT_URLS = (
+    "https://gh-proxy.org/https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/" + PUNCT_ARCHIVE_NAME,
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/" + PUNCT_ARCHIVE_NAME,
+    "https://ghfast.top/https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/" + PUNCT_ARCHIVE_NAME,
+)
+
 SENSEVOICE_ARCHIVE_NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2"
 SENSEVOICE_DEFAULT_URLS = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + SENSEVOICE_ARCHIVE_NAME,
     "https://ghfast.top/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + SENSEVOICE_ARCHIVE_NAME,
 )
+
+
+def _download_punctuation_from_modelscope(target_root: Path) -> bool:
+    extracted_dir = target_root / PUNCT_DIR_NAME
+    if (extracted_dir / "model.int8.onnx").is_file() and (extracted_dir / "tokens.json").is_file():
+        print(f"已存在模型目录：{extracted_dir}")
+        return True
+    extracted_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        for fname in PUNCT_MODELSCOPE_FILES:
+            url = f"{PUNCT_MODELSCOPE_BASE}/{fname}"
+            dst = extracted_dir / fname
+            print(f"正在从 ModelScope 下载：{url}\n  -> {dst}")
+            urllib.request.urlretrieve(url, dst)
+        print(f"完成！模型目录：{extracted_dir}")
+        return True
+    except Exception as exc:
+        print(f"ModelScope 下载失败，回退到 GitHub 源：{exc}")
+        return False
 
 
 def _download_and_extract(target_root: Path, archive_name: str, urls: tuple[str, ...], check_files: tuple[str, ...]) -> None:
@@ -86,20 +119,35 @@ def download_whisper(model_name: str, mirror: str | None) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="下载 Passport Voice 本地语音识别模型")
-    parser.add_argument("--engine", choices=["streaming", "sensevoice", "whisper"], required=True)
+    parser.add_argument("--engine", choices=["bundle", "streaming", "punctuation", "sensevoice", "whisper"], required=True)
     parser.add_argument("--model", default="small", help="faster-whisper 模型名")
     parser.add_argument("--url", default="", help="自定义压缩包下载地址")
     parser.add_argument("--mirror", default="", help="可选 HuggingFace 镜像，如 https://hf-mirror.com")
     args = parser.parse_args()
 
-    if args.engine == "streaming":
-        urls = (args.url,) if args.url else STREAMING_DEFAULT_URLS
+    if args.engine in ("streaming", "bundle"):
+        urls = (args.url,) if (args.url and args.engine == "streaming") else STREAMING_DEFAULT_URLS
         _download_and_extract(
             get_models_dir(),
             STREAMING_ARCHIVE_NAME,
             urls,
             ("tokens.txt", "encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx"),
         )
+    if args.engine in ("punctuation", "bundle"):
+        if args.url and args.engine == "punctuation":
+            _download_and_extract(
+                get_models_dir(),
+                PUNCT_ARCHIVE_NAME,
+                (args.url,),
+                ("model.int8.onnx",),
+            )
+        elif not _download_punctuation_from_modelscope(get_models_dir()):
+            _download_and_extract(
+                get_models_dir(),
+                PUNCT_ARCHIVE_NAME,
+                PUNCT_DEFAULT_URLS,
+                ("model.int8.onnx",),
+            )
     elif args.engine == "sensevoice":
         urls = (args.url,) if args.url else SENSEVOICE_DEFAULT_URLS
         _download_and_extract(
@@ -108,7 +156,7 @@ def main() -> None:
             urls,
             ("tokens.txt", "model.int8.onnx"),
         )
-    else:
+    elif args.engine == "whisper":
         download_whisper(args.model, args.mirror or None)
 
 

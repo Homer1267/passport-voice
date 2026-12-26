@@ -33,8 +33,6 @@ export const SettingsDrawer: React.FC<Props> = ({
   onSimulatorPtt,
 }) => {
   const cfg = state.config;
-  const [engine, setEngine] = useState(cfg.asr_engine);
-  const [whisperModel, setWhisperModel] = useState(cfg.whisper_model);
   const [autoReconnect, setAutoReconnect] = useState(cfg.auto_reconnect);
   const [autoPaste, setAutoPaste] = useState(cfg.auto_paste);
   const [restoreClip, setRestoreClip] = useState(cfg.restore_clipboard);
@@ -43,7 +41,6 @@ export const SettingsDrawer: React.FC<Props> = ({
   const [llmUrl, setLlmUrl] = useState(cfg.llm_base_url);
   const [llmModel, setLlmModel] = useState(cfg.llm_model);
   const [llmKey, setLlmKey] = useState('');
-  const [customPrompt, setCustomPrompt] = useState(cfg.custom_system_prompt);
   const [hotwords, setHotwords] = useState<HotwordItem[]>(cfg.hotwords || []);
   const [newTerm, setNewTerm] = useState('');
   const [newAliases, setNewAliases] = useState('');
@@ -54,8 +51,6 @@ export const SettingsDrawer: React.FC<Props> = ({
 
   useEffect(() => {
     if (!open) return;
-    setEngine(cfg.asr_engine);
-    setWhisperModel(cfg.whisper_model);
     setAutoReconnect(cfg.auto_reconnect);
     setAutoPaste(cfg.auto_paste);
     setRestoreClip(cfg.restore_clipboard);
@@ -63,7 +58,6 @@ export const SettingsDrawer: React.FC<Props> = ({
     setLlmPolish(cfg.enable_llm_polish);
     setLlmUrl(cfg.llm_base_url);
     setLlmModel(cfg.llm_model);
-    setCustomPrompt(cfg.custom_system_prompt);
     setHotwords(cfg.hotwords || []);
   }, [open, cfg]);
 
@@ -92,8 +86,6 @@ export const SettingsDrawer: React.FC<Props> = ({
 
   const handleSave = async () => {
     await onSaveConfig({
-      asr_engine: engine,
-      whisper_model: whisperModel,
       auto_reconnect: autoReconnect,
       auto_paste: autoPaste,
       restore_clipboard: restoreClip,
@@ -102,13 +94,13 @@ export const SettingsDrawer: React.FC<Props> = ({
       llm_base_url: llmUrl.trim(),
       llm_model: llmModel.trim(),
       llm_api_key: llmKey.trim(),
-      custom_system_prompt: customPrompt.trim(),
     });
     setLlmKey('');
     onClose();
   };
 
   const stEngine = state.asr?.engines?.['sherpa-streaming'];
+  const punct = state.asr?.punctuation;
 
   return (
     <>
@@ -122,37 +114,31 @@ export const SettingsDrawer: React.FC<Props> = ({
         </div>
 
         <div className="drawer-body">
-          {/* 1. 本地识别 */}
+          {/* 1. 轻量跨端 CPU 本地引擎 */}
           <div className="drawer-section">
-            <div className="drawer-section-title">本地语音识别</div>
+            <div className="drawer-section-title">轻量本地 CPU 引擎</div>
             {state.mode === 'companion' ? (
               <>
-                <label className="field">
-                  <span className="field-label">识别引擎</span>
-                  <select className="select" value={engine} onChange={(e) => setEngine(e.target.value)}>
-                    <option value="sherpa-streaming">实时流式 Zipformer / Paraformer（推荐 · 边说边出字）</option>
-                    <option value="sherpa-onnx">SenseVoiceSmall（离线极速 · 自动标点）</option>
-                    <option value="faster-whisper">faster-whisper（多语言高精）</option>
-                  </select>
-                </label>
-                {engine === 'faster-whisper' && (
-                  <label className="field">
-                    <span className="field-label">Whisper 模型</span>
-                    <select className="select" value={whisperModel} onChange={(e) => setWhisperModel(e.target.value)}>
-                      <option value="large-v3-turbo">large-v3-turbo</option>
-                      <option value="medium">medium</option>
-                      <option value="small">small</option>
-                      <option value="base">base</option>
-                    </select>
-                  </label>
-                )}
-                <div className="note-box">
-                  流式引擎状态：
-                  {stEngine?.loaded
-                    ? '已加载就绪（纯本地 25ms 收尾）'
-                    : stEngine?.modelDirFound
-                      ? '已找到模型，后台加载中'
-                      : '未检测到流式模型目录'}
+                <div className="engine-status-card">
+                  <div className="engine-status-row">
+                    <div>
+                      <div className="engine-status-name">实时流式识别</div>
+                      <div className="engine-status-sub">Zipformer 中文 int8 · 纯 CPU 边说边出字</div>
+                    </div>
+                    <span className={`engine-badge ${stEngine?.loaded ? 'ok' : stEngine?.modelDirFound ? 'loading' : 'miss'}`}>
+                      {stEngine?.loaded ? '已就绪' : stEngine?.modelDirFound ? '加载中' : '未下载'}
+                    </span>
+                  </div>
+                  <div className="engine-status-divider" />
+                  <div className="engine-status-row">
+                    <div>
+                      <div className="engine-status-name">自动标点恢复</div>
+                      <div className="engine-status-sub">CT-Transformer int8 · 约 62 MB 纯 CPU</div>
+                    </div>
+                    <span className={`engine-badge ${punct?.loaded ? 'ok' : punct?.modelDirFound ? 'loading' : 'miss'}`}>
+                      {punct?.loaded ? '已就绪' : punct?.modelDirFound ? '加载中' : '未下载'}
+                    </span>
+                  </div>
                 </div>
                 <div className="switch-row">
                   <span>自动重连已记住设备</span>
@@ -169,7 +155,7 @@ export const SettingsDrawer: React.FC<Props> = ({
               </>
             ) : (
               <div className="note-box">
-                当前为纯浏览器模式，仅需零安装即可通过 Web Bluetooth 直连 AI Passport。如需 25ms 实时流式识别与全局光标自动上屏，请连接本地桌面伴侣服务。
+                当前为纯浏览器模式，可通过 Web Bluetooth 直连 AI Passport。连接本地伴侣服务即可启用轻量 CPU 实时流式识别、自动标点与光标直输。
               </div>
             )}
           </div>
@@ -178,14 +164,14 @@ export const SettingsDrawer: React.FC<Props> = ({
           <div className="drawer-section">
             <div className="drawer-section-title">表达优化</div>
             <div className="switch-row">
-              <span>零延迟本地规则清洗（去口癖 / 改口修正）</span>
+              <span>本地规则清洗（去口癖 / 改口修正）</span>
               <Toggle on={ruleClean} onClick={() => setRuleClean((v) => !v)} />
             </div>
             <div className="switch-row">
-              <span>启用 LLM 深度润色</span>
+              <span>启用可选 LLM 深度润色</span>
               <Toggle on={llmPolish} onClick={() => setLlmPolish((v) => !v)} />
             </div>
-            {state.mode === 'companion' && (
+            {state.mode === 'companion' && llmPolish && (
               <>
                 <div className="row-2">
                   <label className="field">
@@ -225,12 +211,16 @@ export const SettingsDrawer: React.FC<Props> = ({
                   </button>
                   {llmStatus && <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{llmStatus}</span>}
                 </div>
+              </>
+            )}
+            {state.mode === 'companion' && (
+              <>
                 <label className="field">
-                  <span className="field-label">快速演练表达优化</span>
+                  <span className="field-label">快速演练清洗效果</span>
                   <textarea
                     className="textarea"
                     rows={2}
-                    placeholder="例：嗯那个周五，不对，改到下周一接 cloud code"
+                    placeholder="例：这个是我想学习的呃语言风格交互界面"
                     value={previewInput}
                     onChange={(e) => setPreviewInput(e.target.value)}
                   />

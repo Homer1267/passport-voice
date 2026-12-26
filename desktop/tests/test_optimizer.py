@@ -9,6 +9,8 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from passport_voice.config import AppConfig
+from passport_voice.input_inject.injector import _Win32Input
+from passport_voice.input_inject.scene_detector import classify_window_scene
 from passport_voice.optimizer.pipeline import optimize_text
 from passport_voice.optimizer.rules import clean_with_rules
 
@@ -103,6 +105,49 @@ class OptimizerTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_mid_sentence_fillers_and_protected_words(self) -> None:
+        utterance = "这个是我想学习的呃语言风格交互界面整体来说就是分不同的场景以及两个不同的像上限然后用户可以拖拽方块来选择他喜欢的润色强度"
+        r0 = clean_with_rules(utterance, apply_cleaning=True, polish_level=0, structure_level=0)
+        self.assertNotIn("呃", r0.text)
+        self.assertTrue(r0.text.startswith("这个是我想学习的语言风格"))
+
+        # 保护合法“额”词与“呃逆/嗯哼”，删除句中孤立犹豫声“额/嗯/呃”
+        protected = "这次金额和额度都满了，名额余额和限额也没问题，额外再看看额头；我嗯今天额想说呃逆和嗯哼要保留。"
+        rp = clean_with_rules(protected, apply_cleaning=True, polish_level=1, structure_level=0)
+        for word in ("金额", "额度", "名额", "余额", "限额", "额外", "额头", "呃逆", "嗯哼"):
+            self.assertIn(word, rp.text)
+        self.assertNotIn("我嗯今天", rp.text)
+        self.assertNotIn("今天额想说", rp.text)
+
+    def test_expression_field_grading_levels(self) -> None:
+        sample = "妈说，周日中午回家吃饭，让我们十一点半前到。你路上买点水果，我去拿蛋糕。要是堵车，就提前在群里说一声。"
+        s0 = clean_with_rules(sample, apply_cleaning=True, polish_level=0, structure_level=0)
+        self.assertNotIn("\n", s0.text)
+
+        s1 = clean_with_rules(sample, apply_cleaning=True, polish_level=1, structure_level=1)
+        self.assertIn("\n\n", s1.text)
+        self.assertIn("要是堵车", s1.text)
+
+        s2 = clean_with_rules(sample, apply_cleaning=True, polish_level=2, structure_level=2)
+        self.assertIn("1. ", s2.text)
+        self.assertIn("2. ", s2.text)
+        self.assertIn("3. ", s2.text)
+
+    def test_scene_classifier_and_win32_input_size(self) -> None:
+        import ctypes
+
+        self.assertEqual(classify_window_scene("WeChat.exe", "微信"), "private_chat")
+        self.assertEqual(classify_window_scene("Feishu.exe", "研发群"), "work_chat")
+        self.assertEqual(classify_window_scene("Feishu.exe", "产品设计 飞书文档"), "document")
+        self.assertEqual(classify_window_scene("OUTLOOK.EXE", "收件箱 - Outlook"), "email")
+        self.assertEqual(classify_window_scene("Cursor.exe", "injector.py"), "agent")
+        self.assertEqual(
+            classify_window_scene("pythonw.exe", "Passport Voice — 本地 AI 麦克风", default_scene="email"),
+            "email",
+        )
+        if ctypes.sizeof(ctypes.c_void_p) == 8:
+            self.assertEqual(ctypes.sizeof(_Win32Input), 40)
 
 
 if __name__ == "__main__":

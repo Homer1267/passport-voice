@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ExpressionFieldModal } from './components/ExpressionFieldModal.tsx';
 import { HeaderBar } from './components/HeaderBar.tsx';
 import { HistoryFeed } from './components/HistoryFeed.tsx';
 import { LiveStage } from './components/LiveStage.tsx';
@@ -7,8 +8,11 @@ import { cleanTextLocally, type HotwordItem } from './optimizer/localRules.ts';
 import { CompanionClient } from './transport/companionTransport.ts';
 import {
   DEFAULT_CONFIG,
+  DEFAULT_EXPRESSION_FIELD,
   DEFAULT_PRESETS,
   type AppStateSnapshot,
+  type ExpressionFieldConfig,
+  type ExpressionSceneId,
   type HistoryRecord,
 } from './transport/types.ts';
 import { WebBluetoothPassportClient } from './transport/webBluetoothTransport.ts';
@@ -52,6 +56,7 @@ export const App: React.FC = () => {
   const [history, setHistory] = useState<HistoryRecord[]>([]);
   const [query, setQuery] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [efOpen, setEfOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
 
   const companionRef = useRef<CompanionClient>(new CompanionClient(companionUrl));
@@ -249,6 +254,25 @@ export const App: React.FC = () => {
     showToast('热词已更新');
   };
 
+  const updateExpressionField = async (next: ExpressionFieldConfig) => {
+    setState((prev) => ({
+      ...prev,
+      config: { ...prev.config, expression_field: next },
+    }));
+    if (state.mode === 'companion') {
+      try {
+        await companionRef.current.updateConfig({ expression_field: next });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '保存表达场失败', true);
+      }
+    }
+  };
+
+  const handleSelectScene = async (sceneId: ExpressionSceneId) => {
+    const cur = state.config.expression_field || DEFAULT_EXPRESSION_FIELD;
+    await updateExpressionField({ ...cur, active_scene: sceneId });
+  };
+
   const filteredHistory =
     state.mode === 'companion' || !query.trim()
       ? history
@@ -274,15 +298,13 @@ export const App: React.FC = () => {
           state={state}
           liveText={liveText}
           latestRecord={history[0] ?? null}
-          presets={state.presets.length ? state.presets : DEFAULT_PRESETS}
           onToggleMic={handleToggleMic}
-          onSelectPreset={async (id) => {
-            await updateConfigSafe({ optimizer_preset: id });
-          }}
+          onSelectScene={handleSelectScene}
+          onOpenExpressionField={() => setEfOpen(true)}
           onToggleLlm={async () => {
             const next = !state.config.enable_llm_polish;
             await updateConfigSafe({ enable_llm_polish: next });
-            showToast(next ? '已开启 LLM 深度润色' : '已切换为纯本地规则清洗');
+            showToast(next ? '已开启可选 LLM 深度润色' : '已切换为纯本地规则清洗');
           }}
           onCopy={handleCopy}
         />
@@ -305,6 +327,13 @@ export const App: React.FC = () => {
           }}
         />
       </main>
+
+      <ExpressionFieldModal
+        open={efOpen}
+        config={state.config.expression_field || DEFAULT_EXPRESSION_FIELD}
+        onClose={() => setEfOpen(false)}
+        onChange={(next) => void updateExpressionField(next)}
+      />
 
       <SettingsDrawer
         open={settingsOpen}

@@ -89,18 +89,66 @@ class MacOSInjector(TextInjector):
             return False
 
 
+class _Win32MouseInput(ctypes.Structure):
+    _fields_ = [
+        ("dx", ctypes.c_int32),
+        ("dy", ctypes.c_int32),
+        ("mouseData", ctypes.c_uint32),
+        ("dwFlags", ctypes.c_uint32),
+        ("time", ctypes.c_uint32),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _Win32KeybdInput(ctypes.Structure):
+    _fields_ = [
+        ("wVk", ctypes.c_uint16),
+        ("wScan", ctypes.c_uint16),
+        ("dwFlags", ctypes.c_uint32),
+        ("time", ctypes.c_uint32),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _Win32HardwareInput(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", ctypes.c_uint32),
+        ("wParamL", ctypes.c_uint16),
+        ("wParamH", ctypes.c_uint16),
+    ]
+
+
+class _Win32InputUnion(ctypes.Union):
+    _fields_ = [
+        ("mi", _Win32MouseInput),
+        ("ki", _Win32KeybdInput),
+        ("hi", _Win32HardwareInput),
+    ]
+
+
+class _Win32Input(ctypes.Structure):
+    """对齐 Win32 INPUT 结构体（x64 必须为 40 字节，x86 为 28 字节）。"""
+
+    _fields_ = [
+        ("type", ctypes.c_uint32),
+        ("union", _Win32InputUnion),
+    ]
+
+
 class WindowsInjector(TextInjector):
-    """Windows 原生 Win32 剪贴板（UTF-16LE）与 SendInput 按键注入。"""
+    """Windows 原生 Win32 剪贴板（UTF-16LE）与 SendInput 按键/Unicode 注入。"""
 
     CF_UNICODETEXT = 13
     GMEM_MOVEABLE = 0x0002
     INPUT_KEYBOARD = 1
     KEYEVENTF_KEYUP = 0x0002
+    KEYEVENTF_UNICODE = 0x0004
     VK_BACK = 0x08
     VK_RETURN = 0x0D
     VK_CONTROL = 0x11
     VK_A = 0x41
     VK_V = 0x56
+    INPUT_SIZE = ctypes.sizeof(_Win32Input)
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -128,6 +176,8 @@ class WindowsInjector(TextInjector):
         self._user32.SetClipboardData.restype = ctypes.c_void_p
         self._user32.GetClipboardData.argtypes = [ctypes.c_uint]
         self._user32.GetClipboardData.restype = ctypes.c_void_p
+        self._user32.SendInput.argtypes = [ctypes.c_uint, ctypes.c_void_p, ctypes.c_int]
+        self._user32.SendInput.restype = ctypes.c_uint
 
     def _open_clipboard_retry(self, retries: int = 8) -> bool:
         for _ in range(retries):
@@ -180,56 +230,81 @@ class WindowsInjector(TextInjector):
             self._user32.CloseClipboard()
 
     def _send_key_events(self, keys: list[tuple[int, bool]]) -> bool:
-        class KEYBDINPUT(ctypes.Structure):
-            _fields_ = [
-                ("wVk", ctypes.c_ushort),
-                ("wScan", ctypes.c_ushort),
-                ("dwFlags", ctypes.c_ulong),
-                ("time", ctypes.c_ulong),
-                ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
-            ]
-
-        class _INPUT_UNION(ctypes.Union):
-            _fields_ = [("ki", KEYBDINPUT)]
-
-        class INPUT(ctypes.Structure):
-            _fields_ = [
-                ("type", ctypes.c_ulong),
-                ("union", _INPUT_UNION),
-            ]
-
-        arr = (INPUT * len(keys))()
+        if not keys:
+            return True
+        arr = (_Win32Input * len(keys))()
         for idx, (vk, is_up) in enumerate(keys):
             arr[idx].type = self.INPUT_KEYBOARD
             arr[idx].union.ki.wVk = vk
             arr[idx].union.ki.wScan = 0
             arr[idx].union.ki.dwFlags = self.KEYEVENTF_KEYUP if is_up else 0
             arr[idx].union.ki.time = 0
-            arr[idx].union.ki.dwExtraInfo = None
+            arr[idx].union.ki.dwExtraInfo = 0
 
-        sent = self._user32.SendInput(len(keys), ctypes.byref(arr), ctypes.sizeof(INPUT))
+        sent = self._user32.SendInput(len(keys), ctypes.byref(arr), ctypes.sizeof(_Win32Input))
         return sent == len(keys)
+
+    def type_unicode_text(self, text: str) -> bool:
+        """KEYEVENTF_UNICODE 逐字符兜底注入（剪贴板/Ctrl+V 异常时使用）。"""
+        if not text:
+            return False
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        events: list[tuple[int, int, int]] = []
+        for ch in normalized:
+            if ch == "\n":
+                events.append((self.VK_RETURN, 0, 0))
+                events.append((self.VK_RETURN, 0, self.KEYEVENTF_KEYUP))
+                continue
+            raw_u16 = ch.encode("utf-16-le")
+            for off in range(0, len(raw_u16), 2):
+                unit = int.from_bytes(raw_u16[off : off + 2], "little")
+                events.append((0, unit, self.KEYEVENTF_UNICODE))
+                events.append((0, unit, self.KEYEVENTF_UNICODE | self.KEYEVENTF_KEYUP))
+        if not events:
+            return False
+        # 分批发送避免单次缓冲过大
+        batch_size = 64
+        all_ok = True
+        for start in range(0, len(events), batch_size):
+            chunk = events[start : start + batch_size]
+            arr = (_Win32Input * len(chunk))()
+            for idx, (vk, scan, flags) in enumerate(chunk):
+                arr[idx].type = self.INPUT_KEYBOARD
+                arr[idx].union.ki.wVk = vk
+                arr[idx].union.ki.wScan = scan
+                arr[idx].union.ki.dwFlags = flags
+                arr[idx].union.ki.time = 0
+                arr[idx].union.ki.dwExtraInfo = 0
+            sent = self._user32.SendInput(len(chunk), ctypes.byref(arr), ctypes.sizeof(_Win32Input))
+            if sent != len(chunk):
+                all_ok = False
+            time.sleep(0.005)
+        return all_ok
 
     def paste_text(self, text: str, *, restore_clipboard: bool = True) -> bool:
         if not text:
             return False
         with self._lock:
             previous = self._read_clipboard_text() if restore_clipboard else None
-            if not self._write_clipboard_text(text):
-                return False
-            time.sleep(0.03)
-            ok = self._send_key_events(
-                [
-                    (self.VK_CONTROL, False),
-                    (self.VK_V, False),
-                    (self.VK_V, True),
-                    (self.VK_CONTROL, True),
-                ]
-            )
-            if restore_clipboard and previous is not None:
-                time.sleep(0.22)
-                self._write_clipboard_text(previous)
-            return ok
+            wrote_clip = self._write_clipboard_text(text)
+            if wrote_clip:
+                time.sleep(0.04)
+                ok = self._send_key_events(
+                    [
+                        (self.VK_CONTROL, False),
+                        (self.VK_V, False),
+                        (self.VK_V, True),
+                        (self.VK_CONTROL, True),
+                    ]
+                )
+                if restore_clipboard and previous is not None:
+                    # Electron / Chrome / 微信 / 飞书等应用异步读取剪贴板，稍作停留再恢复
+                    time.sleep(0.28)
+                    self._write_clipboard_text(previous)
+                if ok:
+                    return True
+            # 若剪贴板或 Ctrl+V 失败，尝试 Unicode 逐字兜底输入
+            return self.type_unicode_text(text)
 
     def perform_action(self, action: str) -> bool:
         with self._lock:

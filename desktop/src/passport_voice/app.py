@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 from .asr.base import StreamingASRSession, TranscriptionResult
+from .asr.punctuation import LocalPunctuator
 from .asr.registry import ASRManager
 from .audio_local.mic_capture import LocalMicRecorder
 from .ble.base import BleTransport, ConnectionStatus, DiscoveredDevice, TransportCallbacks
@@ -20,9 +21,11 @@ from .ble.simulator import (
 )
 from .config import AppConfig, ConfigStore, get_data_dir, normalize_hotwords
 from .input_inject.injector import TextInjector, create_default_injector
+from .input_inject.scene_detector import SCENE_LABELS, detect_active_scene
 from .optimizer.llm import test_llm_connection
 from .optimizer.pipeline import optimize_text
 from .optimizer.presets import list_presets
+from .optimizer.rules import has_sentence_punctuation, strip_vocal_hesitations
 from .session.manager import SessionManager
 from .storage.history import HistoryRecord, HistoryStore
 
@@ -72,12 +75,17 @@ class PassportVoiceApp:
         config_store: ConfigStore | None = None,
         history_store: HistoryStore | None = None,
         asr_manager: ASRManager | None = None,
+        punctuator: LocalPunctuator | None = None,
         injector: TextInjector | None = None,
         use_simulator: bool = False,
     ) -> None:
         self.config_store = config_store or ConfigStore()
         self.history_store = history_store or HistoryStore()
         self.asr_manager = asr_manager or ASRManager()
+        self.punctuator = punctuator or LocalPunctuator(
+            model_dir=self.config_store.get().punctuation_model_dir,
+            num_threads=2,
+        )
         self.injector = injector or create_default_injector()
         self.mic = LocalMicRecorder()
         self.events = EventBus()
@@ -95,6 +103,8 @@ class PassportVoiceApp:
         self._last_fw: str = ""
         self._battery: dict[str, Any] | None = None
         self._live_partial: str = ""
+        self._active_scene: str = self.config_store.get().expression_field.get("active_scene", "private_chat")
+        self._active_scene_app: str = ""
         self._asr_loading: bool = False
         self._stream_lock = threading.Lock()
         self._stream_session: StreamingASRSession | None = None
@@ -172,11 +182,16 @@ class PassportVoiceApp:
             self._asr_loading = True
         self._emit_state()
         try:
-            self.log(f"正在后台预加载本地语音识别模型 ({cfg.asr_engine})…")
+            self.log(f"正在后台预加载轻量 CPU 识别模型 ({cfg.asr_engine})…")
             self.asr_manager.warmup(cfg)
             self.log(f"本地语音识别模型已就绪 ({cfg.asr_engine})")
         except Exception as exc:
             self.log(f"模型预加载跳过：{exc}", level="warn")
+        try:
+            if self.punctuator.warmup():
+                self.log("轻量 CPU 标点恢复模型已就绪")
+        except Exception as exc:
+            self.log(f"标点模型预加载跳过：{exc}", level="warn")
         finally:
             with self._lock:
                 self._asr_loading = False
@@ -198,6 +213,7 @@ class PassportVoiceApp:
         self._sim_transport.stop()
         self._ble_transport.stop()
         self.asr_manager.unload()
+        self.punctuator.unload()
         self.history_store.close()
 
     def log(self, message: str, level: str = "info") -> None:
@@ -273,12 +289,33 @@ class PassportVoiceApp:
 
     # ---------- 实时流式识别工作线程 ----------
 
+    def _detect_scene_for_session(self) -> tuple[str, str]:
+        cfg = self.config_store.get()
+        ef = cfg.expression_field if isinstance(cfg.expression_field, dict) else {}
+        fallback = str(ef.get("active_scene") or "private_chat")
+        if not ef.get("enabled", True):
+            return fallback, ""
+        return detect_active_scene(default_scene=fallback)
+
     def _set_live_partial(self, text: str, *, active: bool) -> None:
         with self._lock:
             self._live_partial = text
-        self.events.publish("partial", {"text": text, "active": active})
+            scene = self._active_scene
+        self.events.publish(
+            "partial",
+            {
+                "text": text,
+                "active": active,
+                "scene": scene,
+                "sceneLabel": SCENE_LABELS.get(scene, "私人聊天"),
+            },
+        )
 
     def _on_stream_start(self, session_id: int) -> None:
+        scene, app_label = self._detect_scene_for_session()
+        with self._lock:
+            self._active_scene = scene
+            self._active_scene_app = app_label
         self._stream_done_event.clear()
         self._stream_final_result = None
         self._stream_error = ""
@@ -415,23 +452,45 @@ class PassportVoiceApp:
                 self._session.mark_processing_finished(ble_session_id, success=True)
             return None
 
-        opt_res = optimize_text(asr_res.text, cfg)
+        raw_asr_text = asr_res.text.strip()
+        punct_ms = 0
+        punctuated_text = raw_asr_text
+        if asr_res.engine == "sherpa-streaming" or not has_sentence_punctuation(raw_asr_text):
+            punct_input = strip_vocal_hesitations(raw_asr_text) if cfg.enable_rule_clean else raw_asr_text
+            punctuated_text, punct_ms = self.punctuator.add_punctuation(punct_input)
+
+        with self._lock:
+            session_scene = self._active_scene
+        ef = cfg.expression_field if isinstance(cfg.expression_field, dict) else {}
+        use_ef = bool(ef.get("enabled", True))
+
+        opt_res = optimize_text(
+            punctuated_text,
+            cfg,
+            scene_override=session_scene if use_ef else None,
+        )
         if opt_res.llm_error:
             self.log(f"LLM 润色降级：{opt_res.llm_error}", level="warn")
+
+        total_opt_ms = punct_ms + opt_res.opt_ms
+        scene_label = SCENE_LABELS.get(opt_res.scene or session_scene, "私人聊天")
 
         record = self.history_store.add(
             source=source,
             engine=asr_res.engine or cfg.asr_engine,
             preset=opt_res.preset,
-            raw_text=opt_res.raw_text,
+            raw_text=raw_asr_text,
             rule_text=opt_res.rule_text,
             final_text=opt_res.final_text,
             llm_used=opt_res.llm_used,
             duration_ms=asr_res.duration_ms or duration_ms,
             asr_ms=asr_res.asr_ms,
-            opt_ms=opt_res.opt_ms,
+            opt_ms=total_opt_ms,
         )
-        self.events.publish("history", record.to_dict())
+        rec_dict = record.to_dict()
+        rec_dict["scene"] = opt_res.scene or session_scene
+        rec_dict["sceneLabel"] = scene_label
+        self.events.publish("history", rec_dict)
 
         pasted = False
         if cfg.auto_paste and opt_res.final_text:
@@ -439,10 +498,29 @@ class PassportVoiceApp:
                 opt_res.final_text,
                 restore_clipboard=cfg.restore_clipboard,
             )
+            self.events.publish(
+                "capsule_done",
+                {
+                    "text": opt_res.final_text,
+                    "pasted": pasted,
+                    "scene": opt_res.scene or session_scene,
+                    "sceneLabel": scene_label,
+                },
+            )
+        else:
+            self.events.publish(
+                "capsule_done",
+                {
+                    "text": opt_res.final_text,
+                    "pasted": False,
+                    "scene": opt_res.scene or session_scene,
+                    "sceneLabel": scene_label,
+                },
+            )
 
         self.log(
-            f"转写完成（{record.asr_ms}ms ASR / {record.opt_ms}ms 优化"
-            + ("，已上屏" if pasted else "")
+            f"转写完成（{record.asr_ms}ms ASR / {punct_ms}ms 标点 / {opt_res.opt_ms}ms 优化"
+            + (f"，已输入·{scene_label}" if pasted else f"，未自动上屏·{scene_label}")
             + f"）：{record.final_text[:48]}"
         )
         if ble_session_id is not None:
@@ -574,6 +652,9 @@ class PassportVoiceApp:
     def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
         old_cfg = self.config_store.get()
         new_cfg = self.config_store.update(patch)
+        if old_cfg.punctuation_model_dir != new_cfg.punctuation_model_dir:
+            self.punctuator.set_model_dir(new_cfg.punctuation_model_dir)
+            threading.Thread(target=self.punctuator.warmup, name="punct-warmup", daemon=True).start()
         if (
             old_cfg.asr_engine != new_cfg.asr_engine
             or old_cfg.streaming_model_dir != new_cfg.streaming_model_dir
@@ -584,6 +665,9 @@ class PassportVoiceApp:
             self.asr_manager.unload()
             self.log(f"已更新本地识别引擎配置：{new_cfg.asr_engine}，正在后台预加载…")
             threading.Thread(target=self._warmup_asr_async, name="asr-warmup", daemon=True).start()
+        if isinstance(new_cfg.expression_field, dict) and "active_scene" in new_cfg.expression_field:
+            with self._lock:
+                self._active_scene = str(new_cfg.expression_field["active_scene"])
         self._emit_state()
         return new_cfg.to_public_dict()
 
@@ -650,8 +734,13 @@ class PassportVoiceApp:
             is_recording = self._is_recording
             is_processing = self._is_processing
             live_partial = self._live_partial
+            active_scene = self._active_scene
+            active_scene_app = self._active_scene_app
             asr_loading = self._asr_loading
             logs = list(self._logs)[-25:]
+
+        asr_caps = self.asr_manager.get_capabilities(cfg)
+        asr_caps["punctuation"] = self.punctuator.get_status()
 
         return {
             "status": status,
@@ -664,13 +753,16 @@ class PassportVoiceApp:
             "isRecording": is_recording,
             "isProcessing": is_processing,
             "livePartial": live_partial,
+            "activeScene": active_scene,
+            "activeSceneLabel": SCENE_LABELS.get(active_scene, "私人聊天"),
+            "activeSceneApp": active_scene_app,
             "asrLoading": asr_loading,
             "simulatorMode": self._simulator_mode,
             "bleAvailable": self._ble_transport.is_available(),
             "micAvailable": self.mic.is_available(),
             "micRecording": self.mic.is_recording,
             "dataDir": str(get_data_dir()),
-            "asr": self.asr_manager.get_capabilities(cfg),
+            "asr": asr_caps,
             "presets": list_presets(),
             "config": cfg.to_public_dict(),
             "logs": logs,

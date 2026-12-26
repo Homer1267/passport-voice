@@ -41,17 +41,44 @@ export interface HistoryRecord {
   audioUrl?: string;
 }
 
+export type ExpressionSceneId = 'private_chat' | 'work_chat' | 'email' | 'document' | 'agent';
+
+export interface ExpressionCell {
+  polish: 0 | 1 | 2;
+  structure: 0 | 1 | 2;
+}
+
+export interface ExpressionFieldConfig {
+  enabled: boolean;
+  active_scene: ExpressionSceneId;
+  scenes: Record<ExpressionSceneId, ExpressionCell>;
+}
+
+export const DEFAULT_EXPRESSION_FIELD: ExpressionFieldConfig = {
+  enabled: true,
+  active_scene: 'private_chat',
+  scenes: {
+    private_chat: { polish: 0, structure: 0 },
+    work_chat: { polish: 1, structure: 1 },
+    email: { polish: 1, structure: 1 },
+    document: { polish: 1, structure: 0 },
+    agent: { polish: 1, structure: 2 },
+  },
+};
+
 export interface AppConfigView {
   preferred_device_id: string | null;
   preferred_device_name: string | null;
   auto_reconnect: boolean;
   asr_engine: string;
   streaming_model_dir: string;
+  punctuation_model_dir?: string;
   whisper_model: string;
   whisper_device: string;
   whisper_language: string;
   sherpa_model_dir: string;
   optimizer_preset: string;
+  expression_field: ExpressionFieldConfig;
   enable_rule_clean: boolean;
   enable_llm_polish: boolean;
   llm_provider: string;
@@ -83,6 +110,9 @@ export interface AppStateSnapshot {
   isRecording: boolean;
   isProcessing: boolean;
   livePartial: string;
+  activeScene?: ExpressionSceneId;
+  activeSceneLabel?: string;
+  activeSceneApp?: string;
   asrLoading: boolean;
   simulatorMode: boolean;
   bleAvailable: boolean;
@@ -94,6 +124,13 @@ export interface AppStateSnapshot {
     cudaDevices?: number;
     cudaUsable?: boolean;
     modelsDir?: string;
+    punctuation?: {
+      installed: boolean;
+      modelDirFound: boolean;
+      resolvedModelDir?: string;
+      loaded: boolean;
+      lastError?: string;
+    };
     engines: Record<string, {
       installed: boolean;
       streaming?: boolean;
@@ -127,6 +164,7 @@ export const DEFAULT_CONFIG: AppConfigView = {
   whisper_language: 'zh',
   sherpa_model_dir: '',
   optimizer_preset: 'clean',
+  expression_field: DEFAULT_EXPRESSION_FIELD,
   enable_rule_clean: true,
   enable_llm_polish: false,
   llm_provider: 'ollama',

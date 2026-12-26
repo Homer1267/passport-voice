@@ -8,6 +8,7 @@ import webbrowser
 from typing import Any
 
 from ..app import PassportVoiceApp
+from .capsule import FloatingCapsule
 
 
 def _create_tray_icon(app: PassportVoiceApp, on_show: callable, on_quit: callable) -> Any | None:
@@ -48,7 +49,10 @@ def _create_tray_icon(app: PassportVoiceApp, on_show: callable, on_quit: callabl
 
 
 def launch_desktop(app: PassportVoiceApp, url: str, *, force_browser: bool = False) -> None:
-    """优先使用 pywebview 原生桌面窗口，否则自动在系统浏览器中打开。"""
+    """优先使用 pywebview 原生桌面窗口 + 不抢焦点悬浮字幕胶囊，否则自动在浏览器中打开。"""
+    capsule = FloatingCapsule(app)
+    capsule.start()
+
     has_webview = (not force_browser) and (importlib.util.find_spec("webview") is not None)
     if not has_webview:
         print(f"Passport Voice 已启动：{url}")
@@ -61,6 +65,8 @@ def launch_desktop(app: PassportVoiceApp, url: str, *, force_browser: bool = Fal
             threading.Event().wait()
         except KeyboardInterrupt:
             return
+        finally:
+            capsule.stop()
         return
 
     import webview
@@ -99,6 +105,7 @@ def launch_desktop(app: PassportVoiceApp, url: str, *, force_browser: bool = Fal
     try:
         webview.start()
     finally:
+        capsule.stop()
         if tray_icon is not None:
             try:
                 tray_icon.stop()

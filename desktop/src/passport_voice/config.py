@@ -23,6 +23,53 @@ VALID_ASR_ENGINES = ("sherpa-streaming", "sherpa-onnx", "faster-whisper")
 VALID_WHISPER_DEVICES = ("auto", "cuda", "cpu")
 VALID_LLM_PROVIDERS = ("ollama", "openai_compatible")
 VALID_PRESETS = ("raw", "clean", "vibe_coding", "chat", "doc_email", "custom")
+VALID_EXPRESSION_SCENES = ("private_chat", "work_chat", "email", "document", "agent")
+
+DEFAULT_EXPRESSION_SCENES: dict[str, dict[str, int]] = {
+    "private_chat": {"polish": 0, "structure": 0},
+    "work_chat": {"polish": 1, "structure": 1},
+    "email": {"polish": 1, "structure": 1},
+    "document": {"polish": 1, "structure": 0},
+    "agent": {"polish": 1, "structure": 2},
+}
+
+
+def default_expression_field() -> dict[str, Any]:
+    return {
+        "enabled": True,
+        "active_scene": "private_chat",
+        "scenes": {k: dict(v) for k, v in DEFAULT_EXPRESSION_SCENES.items()},
+    }
+
+
+def _clamp_level(value: Any, fallback: int) -> int:
+    try:
+        num = int(value)
+    except (TypeError, ValueError):
+        return fallback
+    return max(0, min(2, num))
+
+
+def normalize_expression_field(raw: Any) -> dict[str, Any]:
+    base = default_expression_field()
+    if not isinstance(raw, dict):
+        return base
+    enabled = bool(raw.get("enabled", True))
+    active = str(raw.get("active_scene", "private_chat")).strip()
+    if active not in VALID_EXPRESSION_SCENES:
+        active = "private_chat"
+    raw_scenes = raw.get("scenes")
+    scenes: dict[str, dict[str, int]] = {}
+    for scene_id, default_cell in DEFAULT_EXPRESSION_SCENES.items():
+        cell = raw_scenes.get(scene_id) if isinstance(raw_scenes, dict) else None
+        if isinstance(cell, dict):
+            scenes[scene_id] = {
+                "polish": _clamp_level(cell.get("polish"), default_cell["polish"]),
+                "structure": _clamp_level(cell.get("structure"), default_cell["structure"]),
+            }
+        else:
+            scenes[scene_id] = dict(default_cell)
+    return {"enabled": enabled, "active_scene": active, "scenes": scenes}
 
 
 def get_data_dir() -> Path:
@@ -88,18 +135,20 @@ class AppConfig:
     preferred_device_name: str | None = None
     auto_reconnect: bool = True
 
-    # 本地语音识别（默认启用实时流式 Paraformer 中英双语，边说边识别、结束秒上屏）
+    # 本地语音识别（默认启用轻量跨端 CPU 流式 Zipformer + 轻量 int8 标点模型）
     asr_engine: str = "sherpa-streaming"
     streaming_model_dir: str = ""
-    whisper_model: str = "large-v3-turbo"
-    whisper_device: str = "auto"
-    whisper_compute_type: str = "auto"
+    punctuation_model_dir: str = ""
+    whisper_model: str = "small"
+    whisper_device: str = "cpu"
+    whisper_compute_type: str = "int8"
     whisper_language: str = "zh"
     sherpa_model_dir: str = ""
     sherpa_num_threads: int = 4
 
-    # 电脑端表达优化（混合模式：零延迟本地规则 + 可选本地/兼容 LLM）
+    # 电脑端表达优化（表达场 3×3 矩阵 + 零延迟本地规则 + 可选本地/兼容 LLM）
     optimizer_preset: str = "clean"
+    expression_field: dict[str, Any] = field(default_factory=default_expression_field)
     enable_rule_clean: bool = True
     enable_llm_polish: bool = False
     llm_provider: str = "ollama"
@@ -129,8 +178,9 @@ class AppConfig:
         if self.asr_engine not in VALID_ASR_ENGINES:
             self.asr_engine = "sherpa-streaming"
         self.streaming_model_dir = str(self.streaming_model_dir or "").strip()
+        self.punctuation_model_dir = str(self.punctuation_model_dir or "").strip()
         if self.whisper_device not in VALID_WHISPER_DEVICES:
-            self.whisper_device = "auto"
+            self.whisper_device = "cpu"
         self.whisper_model = str(self.whisper_model or "small").strip()
         self.whisper_compute_type = str(self.whisper_compute_type or "auto").strip()
         self.whisper_language = str(self.whisper_language or "zh").strip()
@@ -139,6 +189,7 @@ class AppConfig:
 
         if self.optimizer_preset not in VALID_PRESETS:
             self.optimizer_preset = "clean"
+        self.expression_field = normalize_expression_field(self.expression_field)
         self.enable_rule_clean = bool(self.enable_rule_clean)
         self.enable_llm_polish = bool(self.enable_llm_polish)
         if self.llm_provider not in VALID_LLM_PROVIDERS:

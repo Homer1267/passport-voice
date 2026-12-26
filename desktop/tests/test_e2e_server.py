@@ -123,7 +123,8 @@ class EndToEndIntegrationTests(unittest.TestCase):
         with urllib.request.urlopen(self.url + "/", timeout=5.0) as resp:
             html = resp.read().decode("utf-8")
         self.assertIn("Passport Voice", html)
-        self.assertIn("快捷配对", html)
+        for forbidden_ui in ("登录", "注册账号", "Sign in"):
+            self.assertNotIn(forbidden_ui, html)
 
         # 2. 扫描 -> 连接并记住首选设备
         scan_res = self._req("POST", "/api/ble/scan", {"timeout": 0.5})
