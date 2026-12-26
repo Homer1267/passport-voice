@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ctypes
 import importlib.util
+import sys
 import threading
 import time
 from typing import Any
@@ -31,11 +33,26 @@ def detect_cuda_device_count() -> int:
         return 0
 
 
+def is_cuda_runtime_usable() -> bool:
+    """确认不仅检测到 GPU，且 CUDA 运行库（如 cublas64_12.dll）实际可加载。"""
+    if detect_cuda_device_count() <= 0:
+        return False
+    if sys.platform == "win32":
+        for dll in ("cublas64_12.dll",):
+            try:
+                ctypes.CDLL(dll)
+            except OSError:
+                return False
+    return True
+
+
 def resolve_whisper_runtime(device: str = "auto", compute_type: str = "auto") -> tuple[str, str]:
     dev = (device or "auto").lower()
     comp = (compute_type or "auto").lower()
     if dev == "auto":
-        dev = "cuda" if detect_cuda_device_count() > 0 else "cpu"
+        dev = "cuda" if is_cuda_runtime_usable() else "cpu"
+    elif dev == "cuda" and not is_cuda_runtime_usable():
+        dev = "cpu"
     if comp == "auto":
         comp = "float16" if dev == "cuda" else "int8"
     return dev, comp
@@ -66,6 +83,9 @@ class FasterWhisperEngine(ASREngine):
     def unload(self) -> None:
         with self._lock:
             self._model = None
+
+    def warmup(self) -> None:
+        self._ensure_loaded()
 
     def _ensure_loaded(self) -> Any:
         if not is_faster_whisper_installed():
